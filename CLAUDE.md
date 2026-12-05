@@ -69,7 +69,7 @@ Spring Data JPA + QueryDSL. 복잡한 조회는 `XxxRepository` / `XxxRepository
 
 ### AI
 
-`global/ai/*Service`는 외부 FastAPI 서비스(`fastapi.url`)를 `RestTemplate`으로 호출한다(yml에 OpenAI 설정도 존재). `AiCallCountService`가 사용자별 `ai.max-call-limit`을 강제한다. AI 실패는 `AI_*` 에러 코드(`AI_RESPONSE_INVALID`, `AI_SERVICE_ERROR`, `AI_RATE_LIMIT_EXCEEDED`)로 매핑된다.
+`global/ai/*Service`는 외부 FastAPI 서비스(`fastapi.url`)를 `RestTemplate`으로 호출한다(yml에 OpenAI 설정도 존재). `AiCallCountService`가 사용자별 `ai.max-call-limit`을 강제한다. AI 실패는 `AI_*` 에러 코드(`AI_RESPONSE_INVALID`, `AI_SERVICE_ERROR`, `AI_RATE_LIMIT_EXCEEDED`)로 매핑된다. 모든 ChatClient 호출의 지연과 토큰 수는 `AiCallMetricsAdvisor`(`AiConfig`에서 등록)가 재서 `AiCallMetricsHolder`(ThreadLocal)를 거쳐 `AiCallLogService#record`가 `ai_call_logs`(`latencyMs`, `promptTokens`, `completionTokens`, `totalTokens`)에 붙이고, Prometheus(`ai_call_latency_seconds`, `ai_call_tokens`)로도 나간다. 호출과 로그 저장이 같은 스레드의 동기 호출이라는 가정 위에 있으므로 로그 저장을 비동기로 바꾸면 안 된다. 분석 방법은 `docs/perf/ai-call-latency.md`.
 
 ## 테스트 컨벤션
 

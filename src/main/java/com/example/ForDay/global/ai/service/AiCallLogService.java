@@ -1,6 +1,7 @@
 package com.example.ForDay.global.ai.service;
 
 import com.example.ForDay.global.ai.document.AiCallLog;
+import com.example.ForDay.global.ai.metrics.AiCallMetricsHolder;
 import com.example.ForDay.global.ai.repository.AiCallLogRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -22,6 +23,10 @@ public class AiCallLogService {
     private final AiCallLogRepository aiCallLogRepository;
 
     public void record(AiCallLog aiCallLog) {
+        // 직전 AI 호출의 지연·토큰을 붙인다(같은 스레드의 동기 호출이라는 가정 - AiCallMetricsHolder 참고).
+        // 저장 실패와 무관하게 값은 여기서 비워, 다음 로그에 섞이지 않게 한다.
+        aiCallLog.applyMetrics(AiCallMetricsHolder.consume());
+
         try {
             aiCallLogRepository.save(aiCallLog);
         } catch (Exception e) {

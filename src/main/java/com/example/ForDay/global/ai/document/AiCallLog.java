@@ -1,5 +1,6 @@
 package com.example.ForDay.global.ai.document;
 
+import com.example.ForDay.global.ai.metrics.AiCallMetrics;
 import com.example.ForDay.global.ai.type.AiCallType;
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -46,6 +47,14 @@ public class AiCallLog {
     private boolean success;
     private String errorCode;
 
+    // 모델 호출 지연(ms)과 토큰 사용량. 호출 종류별로 "지연이 출력 토큰 수에 비례하는가"를 로그에서 분석하기
+    // 위한 값이다. 이 필드가 생기기 전의 문서와 usage를 돌려주지 않은 호출은 null이다.
+    // 값은 AiCallMetricsAdvisor가 재서 AiCallLogService가 저장 직전에 채운다(applyMetrics).
+    private Long latencyMs;
+    private Integer promptTokens;
+    private Integer completionTokens;
+    private Integer totalTokens;
+
     private LocalDateTime createdAt;
 
     @Builder
@@ -61,5 +70,16 @@ public class AiCallLog {
         this.success = success;
         this.errorCode = errorCode;
         this.createdAt = LocalDateTime.now(ZoneId.of("Asia/Seoul"));
+    }
+
+    /** 방금 끝난 호출의 지연·토큰을 채운다. null이면 아무것도 하지 않는다. */
+    public void applyMetrics(AiCallMetrics metrics) {
+        if (metrics == null) {
+            return;
+        }
+        this.latencyMs = metrics.latencyMs();
+        this.promptTokens = metrics.promptTokens();
+        this.completionTokens = metrics.completionTokens();
+        this.totalTokens = metrics.totalTokens();
     }
 }
