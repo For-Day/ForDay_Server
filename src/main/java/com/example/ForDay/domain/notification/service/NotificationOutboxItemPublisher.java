@@ -2,6 +2,7 @@ package com.example.ForDay.domain.notification.service;
 
 import com.example.ForDay.domain.notification.entity.NotificationOutbox;
 import com.example.ForDay.domain.notification.repository.NotificationOutboxRepository;
+import com.example.ForDay.domain.notification.utils.NotificationMessageGenerator;
 import com.example.ForDay.global.rabbitmq.dto.NotificationEventDto;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -42,6 +43,12 @@ public class NotificationOutboxItemPublisher {
 
         try {
             NotificationEventDto dto = objectMapper.readValue(event.getPayload(), NotificationEventDto.class);
+            if (event.isMerged()) {
+                // 묶음 행의 payload는 윈도우 안 첫 반응의 것이다 - title이 그 발신자 닉네임이다.
+                dto = dto.withContent(
+                        NotificationMessageGenerator.REACTION_TITLE,
+                        NotificationMessageGenerator.generateMergedPushBody(dto.getTitle(), event.getMergedCount()));
+            }
             eventDispatcher.dispatch(dto);
 
             boolean wasFailing = event.hadFailed();
