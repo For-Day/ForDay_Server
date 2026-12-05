@@ -1,5 +1,7 @@
 package com.example.ForDay.global.config.ai;
 
+import com.example.ForDay.global.ai.metrics.AiCallMetricsAdvisor;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.openai.OpenAiChatOptions;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,12 +24,14 @@ public class AiConfig {
     private double temperature;
 
     @Bean
-    public ChatClient chatClient(ChatClient.Builder builder) {
+    public ChatClient chatClient(ChatClient.Builder builder, MeterRegistry meterRegistry) {
         return builder
                 .defaultOptions(OpenAiChatOptions.builder()
                         .model(model)
                         .temperature(temperature)
                         .build())
+                // 모든 호출의 지연·토큰을 한곳에서 잰다 - 호출 지점(Ai*Service)은 그대로 둔다.
+                .defaultAdvisors(new AiCallMetricsAdvisor(meterRegistry))
                 .build();
     }
 }
