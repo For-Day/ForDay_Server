@@ -91,4 +91,37 @@ class MigrationVerificationTest {
                 .as("DB 기본값이 테이블들과 다르면, 새 테이블이 FK를 조용히 잃는다")
                 .isEqualTo(tableCollations.get(0));
     }
+
+    @Test
+    @DisplayName("아웃박스에 푸시 묶음 컬럼이 있고 merged_count 기본값이 1이다 - V4가 실제로 반영됐는지")
+    void outboxHasCoalescingColumns() {
+        List<String> columns = jdbcTemplate.queryForList(
+                "SELECT column_name FROM information_schema.columns "
+                        + "WHERE table_schema = DATABASE() AND table_name = 'notification_outbox' "
+                        + "AND column_name IN ('group_key', 'batch_key', 'dispatch_after', 'merged_count')",
+                String.class);
+        assertThat(columns).containsExactlyInAnyOrder("group_key", "batch_key", "dispatch_after", "merged_count");
+
+        // 기존 행(과거에 쌓인 outbox)은 묶음과 무관하게 단건으로 취급돼야 한다.
+        String mergedCountDefault = jdbcTemplate.queryForObject(
+                "SELECT column_default FROM information_schema.columns "
+                        + "WHERE table_schema = DATABASE() AND table_name = 'notification_outbox' "
+                        + "AND column_name = 'merged_count'",
+                String.class);
+        assertThat(mergedCountDefault).isEqualTo("1");
+    }
+
+    @Test
+    @DisplayName("batch_key는 유니크 인덱스다 - 후행 행 upsert(ON DUPLICATE KEY UPDATE)가 이 인덱스에 기대는지")
+    void outboxBatchKeyIsUnique() {
+        // non_unique = 0이 유니크. 인덱스가 없거나 일반 인덱스면 upsert가 합산하지 못하고 행이 계속 늘어난다.
+        Integer nonUnique = jdbcTemplate.queryForObject(
+                "SELECT MIN(non_unique) FROM information_schema.statistics "
+                        + "WHERE table_schema = DATABASE() AND table_name = 'notification_outbox' "
+                        + "AND index_name = 'uk_outbox_batch_key' AND column_name = 'batch_key'",
+                Integer.class);
+
+        assertThat(nonUnique).as("uk_outbox_batch_key 인덱스가 없다").isNotNull();
+        assertThat(nonUnique).as("uk_outbox_batch_key가 유니크가 아니다").isZero();
+    }
 }
