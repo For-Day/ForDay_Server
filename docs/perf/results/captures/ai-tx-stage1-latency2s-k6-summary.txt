@@ -1,0 +1,70 @@
+
+
+  █ THRESHOLDS 
+
+    http_req_duration{scenario:home_cold}
+    ✓ 'max>=0' max=56.13s
+
+    http_req_duration{scenario:light_db}
+    ✓ 'max>=0' max=55.89s
+
+    http_req_duration{scenario:record_complete}
+    ✓ 'max>=0' max=56.62s
+
+    http_req_failed{scenario:home_cold}
+    ✓ 'rate>=0' rate=0.36%
+
+    http_req_failed{scenario:light_db}
+    ✓ 'rate>=0' rate=0.19%
+
+    http_req_failed{scenario:record_complete}
+    ✓ 'rate>=0' rate=0.00%
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 914    6.849113/s
+    checks_succeeded...: 99.78% 912 out of 914
+    checks_failed......: 0.21%  2 out of 914
+
+    ✗ light 2xx
+      ↳  99% — ✓ 502 / ✗ 1
+    ✓ record 2xx
+    ✗ home 2xx
+      ↳  99% — ✓ 274 / ✗ 1
+
+    CUSTOM
+    home_error.......................: 1      0.007494/s
+    home_ok..........................: 274    2.053235/s
+    light_error......................: 1      0.007494/s
+    light_ok.........................: 502    3.761767/s
+    record_ok........................: 136    1.019124/s
+
+    HTTP
+    http_req_duration................: avg=12.89s min=2.35ms med=16.74ms max=56.62s p(90)=42.4s  p(95)=47.76s
+      { expected_response:true }.....: avg=12.85s min=2.35ms med=16.7ms  max=56.62s p(90)=42.32s p(95)=47.76s
+      { scenario:home_cold }.........: avg=27.41s min=2.03s  med=26.9s   max=56.13s p(90)=49.07s p(95)=50.57s
+      { scenario:light_db }..........: avg=27.16s min=6.78ms med=26.85s  max=55.89s p(90)=47.88s p(95)=50.55s
+      { scenario:record_complete }...: avg=26.26s min=2.04s  med=25.9s   max=56.62s p(90)=47.41s p(95)=49.3s 
+    http_req_failed..................: 0.10%  2 out of 1925
+      { scenario:home_cold }.........: 0.36%  1 out of 275
+      { scenario:light_db }..........: 0.19%  1 out of 503
+      { scenario:record_complete }...: 0.00%  0 out of 136
+    http_reqs........................: 1925   14.425101/s
+
+    EXECUTION
+    dropped_iterations...............: 689    5.163062/s
+    iteration_duration...............: avg=27.11s min=8.3ms  med=26.84s  max=56.62s p(90)=48.14s p(95)=50.51s
+    iterations.......................: 914    6.849113/s
+    vus..............................: 0      min=0         max=785
+    vus_max..........................: 795    min=110       max=795
+
+    NETWORK
+    data_received....................: 1.7 MB 13 kB/s
+    data_sent........................: 681 kB 5.1 kB/s
+
+
+
+
+time="2026-12-24T14:13:20+09:00" level=info msg="[setup] 사전 점검 통과. 조건: LLM 지연 2000ms, 실패율 0, 홈 10/s, 완주 5/s, 무관 20/s, 60초" source=console
+time="2026-12-24T14:15:21+09:00" level=info msg="[teardown] /measure/ai/stats = {\"설정\":{\"LLM_지연_ms\":2000,\"LLM_실패율\":0,\"S3_copy_지연_ms(가정값)\":0},\"가짜_LLM\":{\"호출수\":540,\"실패수\":0,\"지금_응답_대기중\":2},\"DB\":{\"측정유저수\":1000,\"완주_확정_취미수\":181,\"완주_대기_취미수\":819,\"취미카드_생성수\":181}}" source=console
