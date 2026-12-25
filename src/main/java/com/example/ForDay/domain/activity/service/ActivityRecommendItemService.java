@@ -14,7 +14,6 @@ import com.example.ForDay.global.util.UserUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalTime;
@@ -29,7 +28,11 @@ public class ActivityRecommendItemService {
     private final ActivityRecommendItemRepository recommendItemRepository;
     private final HobbyAiSummaryService hobbyAiSummaryService;
 
-    @Transactional(readOnly = true)
+    /**
+     * 트랜잭션을 걸지 않는다. 요약({@code determine})이 캐시 미스일 때 LLM을 부르므로 메서드 전체를 읽기
+     * 트랜잭션으로 묶으면 응답을 기다리는 내내 커넥션을 쥔다(#429). 조회 두 번은 각 리포지토리 호출의
+     * 짧은 트랜잭션에서 끝나고, 응답 조립은 일반 필드만 읽으므로 지연 로딩이 필요 없다.
+     */
     public GetAiRecommendItemsResDto getAiRecommendItems(Long hobbyId, CustomUserDetails user, AIItemType type) {
         User currentUser = userUtil.getCurrentUser(user);
         log.info("[AI Recommend] 아이템 조회 시작 - HobbyId: {}, Type: {}", hobbyId, type);

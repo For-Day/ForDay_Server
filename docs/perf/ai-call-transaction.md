@@ -4,16 +4,18 @@ LLM(OpenAI) 호출이 DB 트랜잭션 안에서 일어나는 구조를 재현하
 다시 잰다. 알림 파이프라인 1단계(`docs/perf/notification-pipeline.md`)에서 FCM 300ms가 Hikari
 대기 191개로 번진 것과 같은 구조이고, LLM은 지연이 더 길다.
 
-> **1단계(현재 구조 재현)는 측정을 마쳤고 결과는 아래 `결과` 절에 있다. 2단계(트랜잭션 분리)는 아직 구현·측정 전이다.**
+> **1단계(현재 구조 재현)와 2단계(트랜잭션 분리)를 모두 측정했고 결과는 아래 `결과` 절에 있다.**
+> 2단계는 LLM 호출을 트랜잭션 밖으로 빼는 것만으로는 효과가 없었고, `hibernate.connection.handling_mode`까지
+> 바꿔야 풀 점유가 풀렸다(`2단계` 절의 "분리만으로는 안 풀렸다").
 > `확인할 가설` 절은 측정 전에 적어 둔 가설이고, 판정은 `결과` 절에 있다.
 
 ## 대상 호출 지점
 
-| 경로 | 트랜잭션 | LLM 호출 위치 | 비고 |
-|---|---|---|---|
-| `GET /api/v2/hobbies/home` | `HobbyServiceV2#getHomeHobbyInfo` `readOnly` | `HobbyAiInsightService#resolveInsight` → `HobbyAiSummaryService#determine` | 요약 **캐시 미스일 때만** 호출. 최근 7일 기록 5건 이상 + Redis 요약 키(TTL 7일) 없음. 실패는 삼켜서 빈 문자열 |
-| `POST /hobbies/activities/{id}/record` (v1) | `ActivityService#recordActivity` | 스티커 완주 시 `createHobbyCard` → `AiHobbyCardService` | 실패하면 `AI_SERVICE_ERROR(502)`를 던진다 → 기록까지 롤백되는지가 핵심 질문 |
-| `GET /hobbies/activities/ai/recommend?hobbyId=` | `HobbyService#activityAiRecommend` | `AiActivityRecommendService` | 1단계 측정 대상 아님(가짜 응답이 JSON이 아니라 파싱 실패) |
+| 경로 | 트랜잭션 (1단계 측정 시점) | LLM 호출 위치 | 비고 | 2단계 후 |
+|---|---|---|---|---|
+| `GET /api/v2/hobbies/home` | `HobbyServiceV2#getHomeHobbyInfo` `readOnly` | `HobbyAiInsightService#resolveInsight` → `HobbyAiSummaryService#determine` | 요약 **캐시 미스일 때만** 호출. 최근 7일 기록 5건 이상 + Redis 요약 키(TTL 7일) 없음. 실패는 삼켜서 빈 문자열 | 서비스 메서드에서 `@Transactional` 제거. 조회만 `HobbyHomeTransactionSupport#loadV2`(읽기 전용 트랜잭션)에서 하고 LLM은 그 밖에서 호출 |
+| `POST /hobbies/activities/{id}/record` (v1) | `ActivityService#recordActivity` | 스티커 완주 시 `createHobbyCard` → `AiHobbyCardService` | 실패하면 `AI_SERVICE_ERROR(502)`를 던진다 → 기록까지 롤백되는지가 핵심 질문 | 기록 저장은 `ActivityRecordTransactionSupport#record`에서 먼저 커밋. 카드 생성은 그 뒤 트랜잭션 밖에서 하고, LLM이 실패하면 기본 문구로 카드를 만든다 |
+| `GET /hobbies/activities/ai/recommend?hobbyId=` | `HobbyService#activityAiRecommend` | `AiActivityRecommendService`, `HobbyAiSummaryService#determine` | 1단계 측정 대상 아님(가짜 응답이 JSON이 아니라 파싱 실패) | 검증(Tx1) → LLM 두 번(트랜잭션 밖) → 저장(Tx2). 단위 테스트로만 확인했고 부하 측정은 하지 않았다 |
 
 - 완주 카드 생성(`createHobbyCard`)의 호출처는 **v1 컨트롤러의 두 엔드포인트**(`POST /hobbies/activities/{id}/record`와
   `.../record/test`, 둘 다 프로파일 제한 없음)다. v2 기록 API(`/api/v2/records`)는
@@ -123,6 +125,17 @@ Grafana 화면 증거가 필요하면 `http://localhost:3000/d/forday-ai-tx-perf
 | `captures/ai-tx-stage1-{조건}-summary.json` | 위에서 뽑은 최대값 요약 |
 | `captures/ai-tx-stage1-{조건}-panels.png` | 원본 시계열을 다시 그린 그래프 |
 
+2단계 증거는 같은 형식이고 접두사만 다르다.
+
+| 접두사 | 무엇인가 | 조건 |
+|---|---|---|
+| `ai-tx-stage2a-` | **분리만 한 상태**(`handling_mode` 기본값 `DELAYED_ACQUISITION_AND_HOLD`). 분리만으로는 효과가 없었다는 증거로 남겼다 | `latency0`, `latency2s` |
+| `ai-tx-stage2-` | **최종 상태**(분리 + `DELAYED_ACQUISITION_AND_RELEASE_AFTER_TRANSACTION`) | `latency0`, `latency2s`, `latency5s`, `fail100`, 대조군 재측정 `latency0-r2` |
+| `ai-tx-stage2-ab{hold,rel}{1,2}` | 같은 jar에서 `handling_mode`만 바꿔 번갈아 4번 돌린 지연 0ms A/B | `abhold1`, `abrel1`, `abhold2`, `abrel2` |
+
+- 2단계 그래프(`*-panels.png`)는 **커밋하지 않았다**. 원본 시계열(`*-prom.json`)로 다시 그릴 수 있다.
+- k6 요약 JSON의 `setup_data.tokens`(측정용 게스트 JWT)는 러너가 `<redacted-jwt>`로 치환한 뒤 저장했다.
+
 ## 결과
 
 ### 1단계 - 현재 구조 (트랜잭션 안에서 호출)
@@ -175,7 +188,122 @@ Grafana 화면 증거가 필요하면 `http://localhost:3000/d/forday-ai-tx-perf
 
 ### 2단계 - 트랜잭션 밖으로 분리
 
-(구현 후 같은 조건으로 재측정해 작성)
+#### 바꾼 것
+
+- **홈 요약**(v1·v2): 서비스 메서드의 `@Transactional`을 없애고 조회만 별도 빈(`HobbyHomeTransactionSupport`)의
+  읽기 전용 트랜잭션으로 옮겼다. LLM(`resolveInsight`)은 그 밖에서 호출한다.
+- **활동 추천**(v1): 검증(Tx1) → LLM 두 번(밖) → 저장(Tx2). LLM이 실패하면 저장하지 않고 호출 횟수 카운터를 되돌린다.
+- **완주 기록**: 기록 저장을 먼저 커밋(Tx1)하고, 그 뒤 트랜잭션 밖에서 카드를 만든다. 카드 생성이 실패해도 기록은 남는다.
+  LLM이 실패하면 카드 문구를 기본 문구(`꾸준히 쌓아온 기록들이 멋진 결실을 맺었네요!`)로 대체한다. 응답 규약은 그대로다
+  (LLM 실패에도 200, `extensionCheckRequired`). 카드 생성의 다른 실패(DB·S3)는 기록이 이미 커밋됐으므로 로그만 남기고 삼킨다.
+- **같은 빈 안에서 호출하면 프록시를 거치지 않아** 트랜잭션이 안 걸리므로 Tx1/Tx2는 별도 빈에 뒀다(`HobbyCoverTransactionSupport`와 같은 패턴).
+- **`@CallsLlm` + ArchUnit 규칙 두 개**: S6 "`@Transactional` 메서드(또는 `@Transactional` 클래스의 메서드)가 `@CallsLlm` 메서드를 직접 부르지 않는다",
+  S7 "`ChatClient`를 직접 쓰는 메서드는 `@CallsLlm`이다". 직접 호출만 잡는다(람다·간접 호출은 못 본다).
+- **`application.yml`: `spring.jpa.properties.hibernate.connection.handling_mode = DELAYED_ACQUISITION_AND_RELEASE_AFTER_TRANSACTION`.**
+  아래 "분리만으로는 안 풀렸다"의 결과로 들어간 **전역 설정**이다.
+
+#### 분리만으로는 안 풀렸다
+
+LLM을 트랜잭션 밖으로 빼고 1단계와 같은 조건으로 재측정했는데(`stage2a`), **지연 2초에서 결과가 1단계와 같았다**.
+
+| 지연 2s | 1단계 | 분리만 (`stage2a`) |
+|---|---|---|
+| 홈 p50 / p95 | 26.9 / 50.6s | 28.2 / 47.6s |
+| LLM과 무관한 `/setting` p50 / p95 | 26.9 / 50.6s | 27.2 / 46.8s |
+| Hikari active / pending 최대 | 10 / 191 | 10 / 191 |
+| 커넥션 획득 대기 최대 | 30.0s | 29.0s |
+
+원인을 세 가지로 좁혔다.
+
+1. **스레드 덤프**(`jstack`): 가짜 LLM에서 자는 스레드 10개에 `TransactionInterceptor` 프레임이 없고, Hikari 대기가 191개였다. 트랜잭션은 끝났는데 커넥션을 쥐고 있다는 뜻이다.
+2. **Hikari 누수 탐지**(`leak-detection-threshold=3000`): 3초 넘게 쥔 커넥션 44건이 전부 `HobbyHomeTransactionSupport#loadV2`, `ActivityRecordTransactionSupport#record`의 **트랜잭션 시작 지점**에서 잡혔다.
+3. **원인**: Spring의 `HibernateJpaVendorAdapter`는 `hibernate.connection.handling_mode`를 `DELAYED_ACQUISITION_AND_HOLD`로 둔다. 거기에 OSIV가 켜져 있어(끈 적 없다) `EntityManager`가 요청이 끝날 때까지 살아 있고,
+   짧은 트랜잭션에서 얻은 커넥션을 **응답이 나갈 때까지** 쥔다.
+
+`DELAYED_ACQUISITION_AND_RELEASE_AFTER_TRANSACTION`으로 바꾸고 같은 누수 탐지를 다시 돌리자 누수 이벤트가 44건에서 1건(k6의 게스트 로그인, 하네스)으로 줄었다.
+이 설정은 엔티티 관리나 지연 로딩 동작을 바꾸지 않고 **커넥션이 풀로 돌아가는 시점**만 바꾼다(OSIV는 그대로).
+`HibernateConnectionHandlingTest`가 트랜잭션 안에서는 Hikari active가 1, 끝난 뒤에는 0인지 확인하고, 설정을 `HOLD`로 되돌리면 실패한다.
+
+> 분리만으로 효과가 날 것이라고 가정하고 구현을 끝냈다면 이 PR은 "분리했다"는 서술과 "측정이 그대로"라는 사실이 어긋난 채 나갔을 것이다. 측정이 가정을 잡았다.
+
+#### 결과 (분리 + `RELEASE_AFTER_TRANSACTION`)
+
+1단계와 **같은 조건**(톰캣 200, Hikari 10, 유저 1,000, 부하 60초, 같은 k6 시나리오, 가짜 LLM·가짜 S3)에서 조건별 **1회**. 새 DB `forday_measure_ai_s2`에서 시드했다.
+수치는 k6 기준이고 증거는 `ai-tx-stage2-{조건}*`이다.
+
+| | 지연 0ms (대조군) | 지연 2s | 지연 5s | 실패 100% (지연 2s) |
+|---|---|---|---|---|
+| 홈 p50 / p95 | 0.07 / 0.69s | **2.34 / 4.06s** (1단계 26.9 / 50.6) | **5.37 / 6.50s** (52.3 / ≥60) | **2.23 / 2.72s** (33.2 / ≥60) |
+| 완주 기록 p50 / p95 | 0.06 / 0.46s | **2.22 / 3.68s** (25.9 / 49.3) | **5.25 / 6.49s** (52.9 / ≥60) | **2.05 / 2.25s** (32.8 / ≥60) |
+| **LLM과 무관한 조회(setting) p50 / p95** | 0.01 / 0.02s | **0.01 / 0.27s** (26.9 / 50.6) | **0.01 / 0.24s** (51.3 / ≥60) | **0.01 / 0.02s** (31.8 / 58.9) |
+| Hikari active 최대 / pending 최대 | 3 / 0 | 10 / 34 (10 / 191) | 8 / 0 (10 / 191) | 7 / 0 (10 / 191) |
+| 커넥션 획득 대기 최대 | 0.42s (0.005) | 2.00s (30.0) | 2.00s (30.0) | 0.50s (30.5) |
+| Hikari 획득 타임아웃 횟수 | 0 | 0 (6) | 0 (292) | 0 (46) |
+| 톰캣 busy 최대 (최대 200) | 5 (3) | 71 (200) | 89 (200) | 38 (200) |
+| `measure_ai_inflight` 최대 | 1 (0) | 62 (10) | 87 (10) | 36 (10) |
+| 가짜 LLM 호출률 최대 (30~60초 구간) | 약 15/s | 약 15/s (4.9) | 약 15/s (2.1) | 약 15/s (3.8) |
+| 완주 기록: k6 성공 응답 / **DB 완주 확정** / 취미 카드 | 301 / 301 / 301 | **301 / 301 / 301** (136 / 212 / -) | **295 / 295 / 295** (50 / 142 / 142) | **301 / 301 / 301** (0 / 0 / 0) |
+| 완주 기록 502 | 0 | 0 | 0 | **0** (서버 196) |
+| k6 `dropped_iterations` | 0 | 4 (689) | 25 (868) | 0 (794) |
+| k6 종료 후 서버 정리 시간 | 0.9s | 1.7s | 2.0s (68.4) | 2.1s (3.7) |
+
+괄호는 1단계 값이다(1단계 표에 값이 없는 칸은 비웠다). 서버 측 상태 코드는 네 조건 모두 200뿐이었다(500·401·502 없음).
+
+가설 판정:
+
+- **H1 (inflight ↔ active 상관)이 끊겼다.** 지연 2초에서 대기 중 LLM 호출이 62개인데 Hikari active는 10을 넘지 않는다(1단계는 10과 10이 붙어 있었다). 5초에서는 inflight 87, active 8이다.
+  LLM과 무관한 `/setting` p95가 50.6초 → 0.27초(2초), ≥60초 → 0.24초(5초)가 됐다.
+- **H2 (기록 유지)가 맞다.** LLM이 100% 실패해도 완주 기록 301건이 모두 DB에 확정됐고(1단계 0건) 502는 0건이다.
+  취미 카드 301장이 전부 생겼고, DB에서 확인하니 **내용은 기본 문구 하나(`DEFAULT_CONTENT`) × 301**이었다.
+- **H3 (홈은 실패해도 200)은 그대로 200**이고, 실패까지 걸리는 시간 동안 커넥션을 쥐지 않는다(실패 100%에서 active 최대 7, 획득 타임아웃 0).
+- **LLM 처리량 상한(풀 크기 ÷ LLM 지연)이 사라졌다.** 호출률이 네 조건 모두 약 15/s까지 올라간다(1단계: 15.0 → 4.9 → 2.1 → 3.8).
+- **완주 응답과 DB가 일치한다**(2초 301/301, 5초 295/295). 1단계에서 보이던 "클라이언트는 타임아웃인데 DB는 확정" 어긋남이 없다.
+- 스모크로 만든 카드 문구가 LLM 응답 그대로(기본 문구가 아님)임을 확인했다. 트랜잭션 밖에서 `hobby.getUser()`를 읽어도 지연 로딩 문제가 없다.
+
+#### 지연 0ms 대조군이 1단계보다 느리다 - 원인 미확인
+
+| 지연 0ms | 1단계 | 분리만 (`stage2a`) | 최종 (`stage2`) | 최종 재측정 (`latency0-r2`) |
+|---|---|---|---|---|
+| 홈 p50 / p95 | 0.04 / 0.16s | 0.03 / 0.17s | 0.07 / 0.69s | 0.49 / 1.65s |
+| 완주 기록 p50 / p95 | 0.04 / 0.11s | 0.04 / 0.14s | 0.06 / 0.46s | - |
+| `/setting` p50 / p95 | 0.01 / 0.02s | 0.01 / 0.01s | 0.01 / 0.02s | - |
+
+최종 상태의 대조군이 이전보다 느리게 나왔고, 한 번 더 돌린 값은 훨씬 더 느렸다. 이 차이가 `RELEASE_AFTER_TRANSACTION`의 건당 비용인지, 측정 환경의 흔들림인지 가르려고
+**같은 jar에서 `handling_mode`만 바꿔 번갈아 4번**(`HOLD`, `RELEASE`, `HOLD`, `RELEASE`) 지연 0ms로 돌렸다.
+
+| 지연 0ms, 같은 jar | `HOLD` #1 | `RELEASE` #1 | `HOLD` #2 | `RELEASE` #2 |
+|---|---|---|---|---|
+| 홈 p50 / p95 | 0.73 / 2.89s | 0.93 / 4.64s | 0.49 / 4.24s | 0.29 / 2.30s |
+| 완주 기록 p50 / p95 | 0.71 / 2.73s | 0.77 / 6.52s | 0.41 / 4.38s | 0.21 / 2.69s |
+| `/setting` p50 / p95 | 0.07 / 2.10s | 0.02 / 2.19s | 0.02 / 3.13s | 0.01 / 0.67s |
+| Hikari active / pending 최대 | 10 / **45** | 9 / **0** | 10 / **97** | 7 / **0** |
+| 톰캣 busy 최대 | 51 | 20 | 107 | 10 |
+| Hikari 획득 타임아웃 | 0 | 0 | 0 | 0 |
+
+(증거: `ai-tx-stage2-ab{hold,rel}{1,2}*`. 순서는 표의 왼쪽부터 실행한 순서다.)
+
+- **`RELEASE`가 건당 비용을 더한다는 증거는 없다.** 홈 p50은 `HOLD` 0.73·0.49s, `RELEASE` 0.93·0.29s로 **같은 설정끼리의 차이가 설정 사이의 차이보다 크다.**
+  첫 쌍에서는 `RELEASE`가 느리고 둘째 쌍에서는 빠르다. 반복 2번으로는 20% 안팎의 작은 차이를 가를 수 없으므로 **작은 비용이 있을 가능성은 배제하지 못한다.**
+- **0ms 대조군이 느린 것은 `RELEASE` 탓이 아니다.** `HOLD`로 돌려도 1단계(홈 p50 0.04s)보다 10배 이상 느리다. 같은 머신에서 시간이 지나며 환경이 느려졌다. **원인은 찾지 못했다**(로컬 단일 머신에서 k6·앱·DB·도커가 CPU를 나눠 쓴다).
+- **풀 점유는 방향이 일관된다.** `HOLD`는 LLM 지연이 0인데도 환경이 느려지자 풀이 찼다(pending 45·97). `RELEASE`는 두 번 다 pending 0이다.
+  커넥션을 응답이 나갈 때까지 쥐면 느린 환경에서 풀이 병목이 된다는 원인 설명과 맞는다.
+- 따라서 **2s·5s·실패 조건의 1단계 대비 개선(홈 p95 50.6 → 4.06s 등)은 대조군의 흔들림(0.16 → 0.69s)보다 한 자릿수 이상 크다.** 다만 최종 상태의 0ms 값은 깨끗한 기준선이 아니다.
+
+#### 구현과 함께 확인한 것
+
+- 전체 테스트 `./gradlew test`: 224개 중 실패 0, 건너뜀 6(기존 `@ArchIgnore` 규칙).
+- **음성 확인**: 홈·활동 추천·완주 기록에 `@Transactional`을 다시 붙이면 S6와 경계 테스트가 실패하고 메시지가 해당 메서드를 가리킨다.
+  `AiHobbyCardService#requestHobbyCardContentAI`에서 `@CallsLlm`을 빼면 S7이 실패한다. `handling_mode`를 `HOLD`로 덮어쓰면 `HibernateConnectionHandlingTest`가 실패한다.
+- 경계 테스트(`AiCallTransactionBoundaryTest`, `ActivityRecordTransactionBoundaryTest`)는 `TransactionProbe`(실제 Spring 프록시 + 아무것도 안 하는 트랜잭션 매니저)로
+  "LLM 호출 시점에 트랜잭션 안인가"를 직접 확인한다. 기대 순서: 홈 `load:true → llm:false`, 추천 `validate:true → llm:false → llm:false → save:true`, 완주 `record-save:true → card:false`.
+
+#### 아직 남은 것 (2단계가 풀지 않았다)
+
+- **톰캣 스레드는 여전히 LLM 시간만큼 점유된다.** 2초에서 busy 최대 71, 5초에서 89(최대 200)다. 풀(10)은 풀렸지만 LLM이 더 느려지거나 도착률이 더 높으면 이 한도가 다음 병목이다. **3단계(별도 이슈)의 몫**이다.
+- **2초 조건에 풀 포화 순간이 한 번 남아 있다.** 부하 약 54초 지점의 2초 샘플 한 번에서 active 10 / pending 34가 나왔다. active 평균은 2.12다. 원인은 찾지 못했다.
+  그래서 `/setting` p95도 0.27 / 0.24초로 대조군(0.02초)보다 높다. **회복이 완전하지는 않다.**
+- **카드 생성 직전에 프로세스가 죽으면 카드를 영영 못 만든다.** 기록은 이미 커밋됐고, 이후 `validateCanRecord`가 `STICKER_COMPLETION_REACHED`로 막아서 다시 시도할 길이 없다. 보정 작업(재시도 큐 등)은 이 이슈 범위 밖이다.
+- **완주 기록 트랜잭션 안에 S3 `HEAD`(`validateExists`)가 아직 있다.** 가짜 S3는 지연이 0이라 이번 측정에는 안 보인다. 실제 S3 지연은 점유 시간에 더해진다.
 
 ## 알려진 한계
 
@@ -192,3 +320,14 @@ Grafana 화면 증거가 필요하면 `http://localhost:3000/d/forday-ai-tx-perf
 - 완주 카드 경로는 v1 컨트롤러(`/record`, `/record/test`)에서만 열린다. 운영에서 v1이 얼마나 쓰이는지는 모른다.
 - 가짜 S3(지연 0)는 완주 경로의 트랜잭션 점유 시간을 실제보다 짧게 만든다.
 - HikariCP `connectionTimeout`은 기본 30초이고 톰캣 200, 풀 10이다. 이 값을 바꾸면 결과도 달라진다(이 측정은 기본값 기준).
+- **2단계 한계**
+  - 각 조건 1회다. 0ms 대조군은 1단계보다 느려졌고(원인 미확인) 같은 jar의 A/B 4회로도 `RELEASE`의 작은 비용 여부를 가르지 못했다.
+  - **`handling_mode`는 전역 설정이다.** 운영에도 그대로 적용되고, 이 측정은 LLM 호출 경로 3곳만 봤다. 엔티티 관리와 지연 로딩 자체는 안 바뀌지만, **트랜잭션 밖에서 일어나는 지연 로딩이
+    이 설정에서 커넥션을 어떻게 얻고 돌려주는지는 확인하지 못했다.** 전체 테스트(224개)는 통과했다. 운영 트래픽으로는 확인하지 못했다.
+  - 지연 0ms에서 서버 측 요청 수(Prometheus)가 k6보다 약 9% 적었다(`stage2-latency0`: 545 / 272 / 1,088 대 601 / 301 / 1,201). k6와 DB는 301건으로 일치한다. 원인은 모른다(A/B 4회는 k6 대비 ±5% 이내였다).
+  - 2초 조건의 풀 포화 한 순간(active 10 / pending 34)과 `/setting` p95 0.27초는 원인을 찾지 못했다.
+  - 활동 추천은 단위 테스트로 트랜잭션 경계만 확인했고 부하 측정은 하지 않았다.
+  - ArchUnit S6는 **직접 호출만** 잡는다. 람다 안이나 한 단계 건너 호출하는 경로, `@CallsLlm`이 없는 래퍼를 거치는 경로는 못 본다(S7이 `ChatClient`를 직접 쓰는 메서드에 `@CallsLlm`을 강제해서 일부를 보완한다).
+  - 완주 기록의 스티커 수·취미 카드 수 갱신(`User#obtainSticker`, `obtainHobbyCard`)은 **2단계 이전부터 DB에 저장되지 않는다**
+    (`JwtTokenFilter`가 OSIV 밖에서 `User`를 읽어 준영속 상태다. 측정 DB에서 `users.total_collected_sticker_count`, `hobby_card_count`의 최댓값이 기록 6,830건 뒤에도 0이다).
+    2단계는 이 호출을 그대로 유지했다. 클라이언트가 보는 값(`totalCollectedStickerCount`, `hobbyCardCount`)이므로 **별도 이슈 후보**다.

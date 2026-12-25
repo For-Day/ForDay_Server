@@ -1,6 +1,7 @@
 package com.example.ForDay.domain.hobby.service.v2;
 
 import com.example.ForDay.domain.hobby.dto.AiInsightResult;
+import com.example.ForDay.domain.hobby.dto.HomeHobbySnapshot;
 import com.example.ForDay.domain.hobby.dto.request.HobbyCreateReqDtoV2;
 import com.example.ForDay.domain.hobby.dto.request.UpdateMyHobbySettingReqDtoV2;
 import com.example.ForDay.domain.hobby.dto.response.GetHomeHobbyInfoResDto;
@@ -10,10 +11,9 @@ import com.example.ForDay.domain.hobby.dto.response.UpdateMyHobbySettingResDtoV2
 import com.example.ForDay.domain.hobby.entity.Hobby;
 import com.example.ForDay.domain.hobby.repository.HobbyRepository;
 import com.example.ForDay.domain.hobby.service.HobbyAiInsightService;
+import com.example.ForDay.domain.hobby.service.HobbyHomeTransactionSupport;
 import com.example.ForDay.domain.hobby.type.HobbyStatus;
-import com.example.ForDay.domain.hobby.utils.HobbyUtil;
 import com.example.ForDay.domain.hobby.validator.HobbyValidator;
-import com.example.ForDay.domain.notification.service.NotificationService;
 import com.example.ForDay.domain.user.entity.User;
 import com.example.ForDay.domain.user.repository.UserRepository;
 import com.example.ForDay.global.common.error.exception.CustomException;
@@ -35,8 +35,7 @@ import java.util.stream.Collectors;
 public class HobbyServiceV2 {
     private final HobbyRepository hobbyRepository;
     private final HobbyValidator hobbyValidator;
-    private final HobbyUtil hobbyUtil;
-    private final NotificationService notificationService;
+    private final HobbyHomeTransactionSupport hobbyHomeTransactionSupport;
     private final HobbyAiInsightService hobbyAiInsightService;
     private final UserRepository userRepository;
 
@@ -117,26 +116,23 @@ public class HobbyServiceV2 {
         return UpdateMyHobbySettingResDtoV2.from(userHobbies);
     }
 
-    @Transactional(readOnly = true)
+    /**
+     * 트랜잭션을 걸지 않는다. DB 조회는 {@link HobbyHomeTransactionSupport}의 짧은 읽기 트랜잭션에서 끝내고,
+     * 캐시 미스 시 수 초가 걸리는 AI 요약은 커넥션을 쥐지 않은 채 기다린다(#429).
+     */
     public GetHomeHobbyInfoResDto getHomeHobbyInfo(Long hobbyId, User currentUser) {
         log.info("[GetHomeHobbyInfoV2] Dashboard inquiry - UserId: {}, TargetHobbyId: {}", currentUser.getId(), hobbyId == null ? "DEFAULT(Latest)" : hobbyId);
 
-        Hobby targetHobby = (hobbyId != null) ? hobbyUtil.getHobby(hobbyId) : hobbyUtil.getFirstHobby(currentUser);
-
-        if (targetHobby == null) {
+        HomeHobbySnapshot snapshot = hobbyHomeTransactionSupport.loadV2(hobbyId, currentUser);
+        if (snapshot.isEmpty()) {
             return GetHomeHobbyInfoResDto.ofDefault(currentUser.getNickname());
         }
 
-        GetHomeHobbyInfoResDto response = hobbyRepository.getHomeHobbyInfoV2(targetHobby.getId(), currentUser);
-        if (response == null) {
-            log.warn("[GetHomeHobbyInfoV2] Failed to fetch hobby data - HobbyId: {}", targetHobby.getId());
-            return GetHomeHobbyInfoResDto.ofDefault(currentUser.getNickname());
-        }
-
+        Hobby targetHobby = snapshot.targetHobby();
         AiInsightResult aiInsight = hobbyAiInsightService.resolveInsight(currentUser, targetHobby);
         log.info("[GetHomeHobbyInfoV2] Completion - UserId: {}, Hobby: {}, AI Success: {}", currentUser.getId(), targetHobby.getHobbyName(), !aiInsight.summaryText().isEmpty());
 
-        return GetHomeHobbyInfoResDto.of(notificationService.unreadNotificationExists(currentUser), response, currentUser.getNickname(), aiInsight);
+        return GetHomeHobbyInfoResDto.of(snapshot.hasUnreadNotification(), snapshot.response(), currentUser.getNickname(), aiInsight);
     }
 
     private int getNextStartSequence(User user) {

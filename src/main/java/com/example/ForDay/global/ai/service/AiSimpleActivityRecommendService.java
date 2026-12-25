@@ -2,6 +2,7 @@ package com.example.ForDay.global.ai.service;
 
 import com.example.ForDay.domain.hobby.dto.request.SimpleActivityRecommendReqDto;
 import com.example.ForDay.domain.hobby.dto.response.FastAPIRecommendResDto;
+import com.example.ForDay.global.ai.annotation.CallsLlm;
 import com.example.ForDay.global.ai.document.AiCallLog;
 import com.example.ForDay.global.ai.type.AiCallType;
 import com.example.ForDay.global.common.error.exception.ErrorCode;
@@ -88,6 +89,7 @@ public class AiSimpleActivityRecommendService {
     @Value("${ai.model}")
     private String model;
 
+    @CallsLlm
     public FastAPIRecommendResDto requestSimpleActivityRecommendAI(SimpleActivityRecommendReqDto reqDto) {
         Map<String, Object> promptVariables = Map.of(
                 "hobbyName", reqDto.getHobbyName(),
