@@ -34,7 +34,10 @@ public class NotificationOutboxRelay {
     private final NotificationOutboxItemPublisher itemPublisher;
     private final DiscordAlertPort discordAlertPort;
 
-    @Scheduled(fixedDelay = 1000)
+    // 주기는 설정으로 뺐다(기본값은 이전과 같은 1초, 즉시 시작). 테스트 프로필은 이 값을 길게 늘린다(#437):
+    // 스프링이 캐시한 지난 테스트 컨텍스트의 릴레이가 같은 H2 DB의 다른 테스트 행을 가로채지 못하게 하려는 것이다.
+    @Scheduled(fixedDelayString = "${notification.outbox.relay.fixed-delay-ms:1000}",
+            initialDelayString = "${notification.outbox.relay.initial-delay-ms:0}")
     public void relay() {
         // 묶음(후행) 행은 dispatchAfter가 지나기 전에는 후보에서 빠진다.
         List<Long> pendingIds = outboxRepository.findPendingIds(
