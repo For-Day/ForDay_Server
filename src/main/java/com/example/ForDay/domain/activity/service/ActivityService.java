@@ -179,7 +179,6 @@ public class ActivityService {
 
         try {
             hobbyCardService.createHobbyCard(currentUser, hobby);
-            currentUser.obtainHobbyCard();
         } catch (Exception e) {
             log.error("[HobbyCard][ERROR] 기록은 커밋됐으나 취미 카드 생성에 실패 - 사용자: {}, 취미: {}, 원인: {}",
                     currentUser.getId(), hobby.getId(), e.getMessage(), e);

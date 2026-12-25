@@ -328,6 +328,6 @@ LLM을 트랜잭션 밖으로 빼고 1단계와 같은 조건으로 재측정했
   - 2초 조건의 풀 포화 한 순간(active 10 / pending 34)과 `/setting` p95 0.27초는 원인을 찾지 못했다.
   - 활동 추천은 단위 테스트로 트랜잭션 경계만 확인했고 부하 측정은 하지 않았다.
   - ArchUnit S6는 **직접 호출만** 잡는다. 람다 안이나 한 단계 건너 호출하는 경로, `@CallsLlm`이 없는 래퍼를 거치는 경로는 못 본다(S7이 `ChatClient`를 직접 쓰는 메서드에 `@CallsLlm`을 강제해서 일부를 보완한다).
-  - 완주 기록의 스티커 수·취미 카드 수 갱신(`User#obtainSticker`, `obtainHobbyCard`)은 **2단계 이전부터 DB에 저장되지 않는다**
+  - 완주 기록의 스티커 수·취미 카드 수 갱신(`User#obtainSticker`, `obtainHobbyCard`)은 **2단계 이전부터 DB에 저장되지 않았다**
     (`JwtTokenFilter`가 OSIV 밖에서 `User`를 읽어 준영속 상태다. 측정 DB에서 `users.total_collected_sticker_count`, `hobby_card_count`의 최댓값이 기록 6,830건 뒤에도 0이다).
-    2단계는 이 호출을 그대로 유지했다. 클라이언트가 보는 값(`totalCollectedStickerCount`, `hobbyCardCount`)이므로 **별도 이슈 후보**다.
+    2단계는 이 호출을 그대로 유지했다. 사용자에게 보이는 쪽은 **카드 수뿐**이었고(`GetHobbyInProgressResDto`), 스티커 수는 응답이 취미별 스티커 합으로 계산해서 영향이 없었다. #435에서 처리했다.

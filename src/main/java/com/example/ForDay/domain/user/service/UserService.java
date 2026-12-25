@@ -136,7 +136,9 @@ public class UserService {
         List<GetHobbyInProgressResDto.HobbyDto> hobbyList = hobbyRepository.findUserTabHobbyList(targetUser);
         processHobbyThumbnailUrls(hobbyList);
 
-        return GetHobbyInProgressResDto.of(targetUser, hobbyList);
+        // users.hobby_card_count는 쓰지 않는다(#435). 갱신이 저장되지 않아 항상 0이었다.
+        int hobbyCardCount = (int) hobbyCardRepository.countByUserId(targetUser.getId());
+        return GetHobbyInProgressResDto.of(hobbyCardCount, hobbyList);
     }
 
     @Cacheable(
