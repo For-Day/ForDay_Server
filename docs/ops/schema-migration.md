@@ -36,6 +36,12 @@ Hibernate는 스키마를 만들지도 검증하지도 않는다(`ddl-auto: none
   막는다(실제로 한 번 막았다 - 아래 참고).
 - **스키마를 "더 좋게" 재설계하는 변경은 별도 버전으로 분리한다.** 인덱스 추가나 정규화를
   기능 변경과 같은 버전에 섞지 않는다.
+- **`baseline-on-migrate`는 쓰지 않는다.** 운영은 2026-10-02에 baseline을 한 번 거쳐
+  `BASELINE(v1)` 이력이 있고, 그 뒤로는 필요 없다. 켜 두면 "테이블은 있는데
+  `flyway_schema_history`가 없는" 엉뚱한 DB에 붙었을 때 조용히 V1로 간주하고 넘어간다.
+  지금은 그런 DB에 기동을 거부한다(`Found non-empty schema(s) ... without schema history
+  table`). 옛 `ddl-auto: update`로 만든 로컬 DB가 이 오류를 내면 DB를 지우고 다시 만든다
+  (`DROP DATABASE forday; CREATE DATABASE forday;`) - 빈 DB에는 V1부터 순서대로 적용된다.
 
 ## 프로파일별 설정
 
@@ -53,11 +59,24 @@ CI에서 잡고, 운영 기동 경로에서는 그 실패 가능성을 뺀다.
 
 ## 검증 장치
 
-- `.github/workflows/test.yml`의 `migration` job - MySQL 8 서비스 컨테이너에
-  마이그레이션을 적용하고 `ddl-auto: validate`로 컨텍스트를 띄운다. 기존 H2 `test` job과
-  병렬 실행된다.
+- `.github/workflows/test.yml`의 `migration` job - MySQL 8.0.37(운영과 같은 패치 버전)
+  서비스 컨테이너에 마이그레이션을 적용하고 `ddl-auto: validate`로 컨텍스트를 띄운다. 기존
+  H2 `test` job과 병렬 실행된다. 실행 전에 DB 기본 collation을 운영 초기 상태
+  (`utf8mb4_unicode_ci`)로 바꿔 둔다. 서비스 컨테이너는 서버 기본값
+  (`utf8mb4_0900_ai_ci`)으로 DB를 만들어 처음부터 테이블들과 같아서, 그대로 두면 V3가
+  아무 일도 하지 않고 collation 테스트도 V3 없이 통과하기 때문이다.
+- `.github/workflows/test.yml`의 `migration-immutable` job(PR 전용) - base 브랜치에 있던
+  `db/migration` 파일을 수정·삭제하면 실패한다. `migration` job은 빈 DB에 적용하므로
+  체크섬 이력이 없어 이미 적용된 파일을 고쳐도 통과하는데, 그 구멍을 diff로 메운다.
+  아직 어디에도 배포되지 않은 파일을 고쳐야 하면 PR에 `allow-migration-edit` 라벨을 붙이고
+  커밋을 하나 더 push한다(라벨은 push 때 다시 평가된다).
+- **이 검증이 못 잡는 것**: 서버 collation(`utf8mb3_general_ci`, 서비스 컨테이너에서 못
+  바꾼다), 그리고 "기존 데이터가 쌓인 DB에 증분 적용"하는 경로(CI는 항상 빈 DB에서
+  시작한다 - 행이 있는 테이블의 ALTER 소요·락은 별도로 재야 한다).
 - `MigrationVerificationTest` - 마이그레이션 전건 성공 / 기준선 이후 마이그레이션 존재 /
-  `payload`가 `longtext`(V2 반영) / DB 기본 collation이 테이블들과 일치(V3 반영).
+  `payload`가 `longtext`(V2 반영) / DB 기본 collation이 앱 테이블들과 일치(V3 반영).
+  `flyway_schema_history`는 비교에서 뺀다 - Flyway가 V1보다 먼저 만들어서 그 시점의 DB
+  기본값(운영 초기 상태에서는 `unicode_ci`)을 따르기 때문이다.
 - 로컬 실행: `./gradlew migrationTest`. localhost:3306에 MySQL 8이 필요하고, 포트가
   점유돼 있으면 `MIGRATION_DB_PORT` 등으로 덮어쓴다(`application-migration.yml`).
 

@@ -79,9 +79,14 @@ class MigrationVerificationTest {
                         + "WHERE schema_name = DATABASE()",
                 String.class);
 
+        // flyway_schema_history는 Flyway가 V1을 적용하기 전에 만든다. 그 시점의 DB 기본값을 따르므로
+        // (운영 초기 상태에서는 V3 적용 전의 utf8mb4_unicode_ci) 앱 테이블과 같을 수 없다.
+        // 이 단정이 보려는 것은 앱 테이블이 한 가지 collation으로 통일돼 있고 DB 기본값이 그것과
+        // 같은가이므로 Flyway 소유 테이블은 비교에서 뺀다.
         List<String> tableCollations = jdbcTemplate.queryForList(
                 "SELECT DISTINCT table_collation FROM information_schema.tables "
-                        + "WHERE table_schema = DATABASE() AND table_collation IS NOT NULL",
+                        + "WHERE table_schema = DATABASE() AND table_collation IS NOT NULL "
+                        + "AND table_name <> 'flyway_schema_history'",
                 String.class);
 
         assertThat(tableCollations)
