@@ -190,3 +190,195 @@ jobs:
             exit 1
           fi
           echo "기존 마이그레이션 파일 변경 없음"
+
+  # 새 마이그레이션 파일의 이름과 버전을 검사하고, 업그레이드 경로 검증(아래 migration-upgrade)이
+  # 필요한지 정한다. DB 없이 git만 보므로 몇 초 안에 끝난다.
+  #
+  # 이름: Flyway는 V<숫자>__설명.sql 규칙에 안 맞는 파일을 에러 없이 무시한다. V5_x.sql(밑줄
+  # 하나)이나 v5__x.sql로 쓰면 마이그레이션이 조용히 빠진 채 CI가 통과한다.
+  #
+  # 버전: 새 버전이 base의 최고 버전보다 낮거나 같으면 migration job(빈 DB, 처음부터 순서대로)은
+  # 통과한다. 하지만 base 버전까지 이미 적용된 DB에서는 Flyway가 "Detected resolved migration not
+  # applied"로 기동을 거부한다. 병렬 브랜치가 같은 번호를 잡았을 때 이렇게 된다.
+  migration-new:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    outputs:
+      upgrade: ${{ steps.detect.outputs.upgrade }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 새 마이그레이션의 이름·버전을 검사하고 업그레이드 검증 여부를 정한다
+        id: detect
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          dir=src/main/resources/db/migration
+          range="origin/${BASE_REF}...HEAD"
+          added=$(git diff --name-only --no-renames --diff-filter=A "$range" -- "$dir")
+          touched=$(git diff --name-only --no-renames --diff-filter=MD "$range" -- "$dir")
+          # 검증 장치 자체를 고치는 PR에서도 업그레이드 job을 돌려, 장치가 실제 러너에서 도는지 확인한다.
+          harness=$(git diff --name-only --no-renames "$range" -- .github/workflows/test.yml src/test/resources/db/upgrade-seed)
+
+          # base에서 가장 높은 버전. 마이그레이션이 하나도 없으면 0
+          base_max=$(git ls-tree --name-only "origin/${BASE_REF}" "$dir/" | sed -nE 's#.*/V([0-9]+)__.*\.sql$#\1#p' | sort -n | tail -1)
+          base_max=${base_max:-0}
+
+          fail=0
+          while IFS= read -r f; do
+            [ -z "$f" ] && continue
+            name=$(basename "$f")
+            if [[ ! "$name" =~ ^V([0-9]+)__.+\.sql$ ]]; then
+              echo "::error file=$f::마이그레이션 파일 이름이 V<숫자>__설명.sql 규칙에 맞지 않는다. Flyway는 규칙에 안 맞는 파일을 에러 없이 무시하므로 이 마이그레이션은 적용되지 않는다."
+              fail=1
+            elif (( 10#${BASH_REMATCH[1]} <= base_max )); then
+              echo "::error file=$f::새 마이그레이션의 버전(V${BASH_REMATCH[1]})이 ${BASE_REF}의 최고 버전(V${base_max})보다 커야 한다. 병렬 브랜치가 같은 번호를 잡았다면 ${BASE_REF}를 머지한 뒤 번호를 올린다. V${base_max}까지 적용된 DB에서는 더 낮은 버전이 적용되지 않아 Flyway가 기동을 거부한다."
+              fail=1
+            fi
+          done <<< "$added"
+          [ "$fail" -eq 0 ] || exit 1
+
+          if [ -n "$touched" ]; then
+            echo "::notice::기존 마이그레이션 파일을 수정·삭제한 PR이라 업그레이드 경로 검증은 건너뛴다. 고친 파일은 base에 이미 적용된 상태를 전제로 할 수 없다. 빈 DB에 적용하는 검증은 migration job이 한다."
+            echo "upgrade=false" >> "$GITHUB_OUTPUT"
+          elif [ -n "$added" ] || [ -n "$harness" ]; then
+            echo "upgrade=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "새 마이그레이션 없음"
+            echo "upgrade=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # base 브랜치의 스키마와 데이터가 이미 있는 DB에 PR의 새 마이그레이션을 증분 적용한다.
+  #
+  # migration job은 빈 DB에 처음부터 적용하므로 두 가지를 못 본다.
+  #   (1) 행이 있는 테이블에 DDL이 적용되는가 - NOT NULL 전환, UNIQUE 추가 등은 빈 테이블에서는
+  #       통과하고 운영 데이터에서 깨진다.
+  #   (2) 이력이 쌓인 DB에서 Flyway 검증이 통과하는가 - 운영이 배포마다 겪는 경로다.
+  # 그래서 운영과 같은 순서로 재현한다.
+  #   base의 마이그레이션을 V1까지 적용 -> V1 스키마에 시드 데이터 -> base의 나머지 적용
+  #   -> PR의 새 마이그레이션 적용(migrationTest, 앱의 Flyway)
+  # 앞의 세 단계는 Flyway CLI 컨테이너로 한다. 앱의 Flyway는 클래스패스의 마이그레이션을 전부
+  # 적용하므로 "base까지만" 적용할 수 없다.
+  #
+  # 새 마이그레이션이 없는 PR에서는 migration-new가 건너뛰게 한다(검증 장치 자체를 고치는 PR은 예외).
+  migration-upgrade:
+    needs: migration-new
+    if: needs.migration-new.outputs.upgrade == 'true'
+    runs-on: ubuntu-latest
+
+    services:
+      mysql:
+        image: mysql:8.0.37
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_DATABASE: forday
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval 'db.runCommand({ping:1})'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Create Firebase JSON
+        uses: jsdaniell/create-json@v1.2.2
+        with:
+          name: "forday-2ae94-firebase-adminsdk-fbsvc-e11f290048.json"
+          json: ${{ secrets.FIREBASE_JSON }}
+          dir: "src/main/resources/"
+
+      # migration job과 같은 운영 초기 상태에서 출발한다(이유는 그쪽 주석 참고).
+      - name: DB 기본 collation을 운영 초기 상태로 맞춘다
+        run: >
+          mysql -h 127.0.0.1 -P 3306 -u root -proot
+          -e "ALTER DATABASE forday CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+
+      # PR이 아니라 base 브랜치 끝의 파일이다. 운영이 지금까지 적용해 온 마이그레이션을 대신한다.
+      - name: base 브랜치의 마이그레이션 파일을 꺼낸다
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/base-migrations"
+          git archive "origin/${BASE_REF}:src/main/resources/db/migration" | tar -x -C "$RUNNER_TEMP/base-migrations"
+          ls "$RUNNER_TEMP/base-migrations"
+
+      # flyway 이미지 태그는 앱이 쓰는 Flyway 버전(Spring Boot 3.5.9가 관리하는 11.7.2)과 맞춘다.
+      # Spring Boot를 올려 Flyway 버전이 바뀌면 이 태그와 "나머지 마이그레이션을 적용한다" 단계의 태그를 같이 올린다.
+      # host.docker.internal은 서비스 컨테이너가 호스트에 publish한 3306으로 가는 길이다.
+      - name: base 스키마를 V1(기준선)까지 적용한다
+        run: |
+          docker run --rm --add-host=host.docker.internal:host-gateway \
+            -v "$RUNNER_TEMP/base-migrations:/migrations:ro" \
+            flyway/flyway:11.7.2 \
+            -url="jdbc:mysql://host.docker.internal:3306/forday?useSSL=false&allowPublicKeyRetrieval=true" \
+            -user=root -password=root -locations=filesystem:/migrations \
+            -target=1 migrate
+
+      # V1에 넣는 이유는 시드 파일 머리말 참고. 4바이트 문자(이모지)가 있어 utf8mb4로 연결한다.
+      - name: V1 스키마에 시드 데이터를 넣는다
+        run: |
+          mysql --default-character-set=utf8mb4 -h 127.0.0.1 -P 3306 -u root -proot forday \
+            < src/test/resources/db/upgrade-seed/seed-at-v1.sql
+
+      - name: base의 나머지 마이그레이션을 적용한다
+        run: |
+          docker run --rm --add-host=host.docker.internal:host-gateway \
+            -v "$RUNNER_TEMP/base-migrations:/migrations:ro" \
+            flyway/flyway:11.7.2 \
+            -url="jdbc:mysql://host.docker.internal:3306/forday?useSSL=false&allowPublicKeyRetrieval=true" \
+            -user=root -password=root -locations=filesystem:/migrations \
+            migrate
+
+      # 여기서 PR의 새 마이그레이션이 처음 적용된다. 앱의 Flyway가 base까지 쌓인 이력의 체크섬을
+      # PR 쪽 파일과 대조하고, 새 파일만 이어서 적용한다. 단정은 migration job과 같다.
+      - name: Run migration verification
+        run: |
+          chmod +x ./gradlew
+          ./gradlew migrationTest
+
+      # 어디까지 적용됐는지 보면 실패 원인(새 파일에서 깨졌는지, 이력 검증에서 깨졌는지)이 갈린다.
+      - name: 실패 시 Flyway 이력을 출력한다
+        if: failure()
+        run: |
+          mysql -h 127.0.0.1 -P 3306 -u root -proot forday \
+            -e "SELECT installed_rank, version, description, type, success FROM flyway_schema_history ORDER BY installed_rank"
+
+      - name: Upload migration upgrade test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: migration-upgrade-test-report
+          path: build/reports/tests/migrationTest
+          retention-days: 7
