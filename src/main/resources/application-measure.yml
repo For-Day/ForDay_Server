@@ -1,4 +1,4 @@
-# measure 프로파일 전용 설정. 알림 파이프라인 4단계 측정에서만 쓴다.
+# measure 프로파일 전용 설정. 알림 파이프라인 4단계 측정(#370~#375)과 AI 호출 측정(#429)에서 쓴다.
 #
 # 실행: --spring.profiles.active=measure
 # (application.yml의 spring.profiles.default=local은 active를 주면 적용되지 않으므로
@@ -61,6 +61,17 @@ measure:
   seed:
     user-count: 200
     record-count: 1000
+  ai:
+    # #429 AI 호출 측정. LLM을 MeasuringChatModel(가짜)로 대체한 값의 초기값이다.
+    # 실행 중에는 POST /measure/ai/config 로 바꾸며, k6(ai-call-stage1.js)가 LLM_LATENCY_MS /
+    # LLM_FAIL_RATE 환경변수로 호출한다 - 앱을 재기동하지 않고 조건만 바꿔 같은 JVM에서 비교한다.
+    latency-ms: 2000
+    fail-rate: 0.0
+    # true면 이미지 저장소(S3)도 가짜로 대체한다. 완주 기록 경로가 트랜잭션 안에서 S3 copy를 부르는데,
+    # 로컬에는 AWS 자격증명이 없어 그 실패가 요청마다 끼기 때문이다. 이미지 리사이즈 측정에는 켜지 말 것.
+    fake-s3: false
+    # 가정값이다. 실제 S3 copy 지연은 측정한 적이 없어 기본 0 - LLM을 유일한 변수로 둔다.
+    s3-copy-latency-ms: 0
 
 logging:
   level:
