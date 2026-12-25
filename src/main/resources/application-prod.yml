@@ -61,8 +61,7 @@ spring:
 
   flyway:
     enabled: true
-    baseline-on-migrate: true
-    baseline-version: 1
+    # baseline-on-migrate 없음 - 운영에는 BASELINE(v1) 이력이 이미 있다(application.yml 주석 참고).
 
   # redis host/port는 여기 두지 않는다. k8s 매니페스트(ForDay_GitOps)가 이미
   # SPRING_DATA_REDIS_HOST/PORT를 클러스터 서비스 이름으로 직접 주입한다

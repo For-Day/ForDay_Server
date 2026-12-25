@@ -32,10 +32,18 @@ Hibernate는 스키마를 만들지도 검증하지도 않는다(`ddl-auto: none
 - **이미 적용된 마이그레이션 파일은 수정하지 않는다.** 체크섬이 어긋나면 Flyway가 기동을
   거부한다. 고칠 일이 있으면 다음 버전을 새로 쓴다.
 - **되돌릴 때도 앞으로 간다.** Flyway 무료판에는 `undo`가 없다. 역방향 `V<n+1>`을 쓴다.
+- **새 파일은 `V<숫자>__설명.sql`이고, 버전은 base 브랜치의 최고 버전보다 크다.** 병렬 브랜치가
+  같은 번호를 잡았다면 먼저 머지된 쪽을 받은 뒤 번호를 올린다. `migration-new` job이 막는다.
 - **엔티티 선언과 마이그레이션은 함께 커밋한다.** 한쪽만 바꾸면 CI의 `migration` job이
   막는다(실제로 한 번 막았다 - 아래 참고).
 - **스키마를 "더 좋게" 재설계하는 변경은 별도 버전으로 분리한다.** 인덱스 추가나 정규화를
   기능 변경과 같은 버전에 섞지 않는다.
+- **`baseline-on-migrate`는 쓰지 않는다.** 운영은 2026-10-02에 baseline을 한 번 거쳐
+  `BASELINE(v1)` 이력이 있고, 그 뒤로는 필요 없다. 켜 두면 "테이블은 있는데
+  `flyway_schema_history`가 없는" 엉뚱한 DB에 붙었을 때 조용히 V1로 간주하고 넘어간다.
+  지금은 그런 DB에 기동을 거부한다(`Found non-empty schema(s) ... without schema history
+  table`). 옛 `ddl-auto: update`로 만든 로컬 DB가 이 오류를 내면 DB를 지우고 다시 만든다
+  (`DROP DATABASE forday; CREATE DATABASE forday;`) - 빈 DB에는 V1부터 순서대로 적용된다.
 
 ## 프로파일별 설정
 
@@ -53,11 +61,59 @@ CI에서 잡고, 운영 기동 경로에서는 그 실패 가능성을 뺀다.
 
 ## 검증 장치
 
-- `.github/workflows/test.yml`의 `migration` job - MySQL 8 서비스 컨테이너에
-  마이그레이션을 적용하고 `ddl-auto: validate`로 컨텍스트를 띄운다. 기존 H2 `test` job과
-  병렬 실행된다.
+- `.github/workflows/test.yml`의 `migration` job - MySQL 8.0.37(운영과 같은 패치 버전)
+  서비스 컨테이너에 마이그레이션을 적용하고 `ddl-auto: validate`로 컨텍스트를 띄운다. 기존
+  H2 `test` job과 병렬 실행된다. 실행 전에 DB 기본 collation을 운영 초기 상태
+  (`utf8mb4_unicode_ci`)로 바꿔 둔다. 서비스 컨테이너는 서버 기본값
+  (`utf8mb4_0900_ai_ci`)으로 DB를 만들어 처음부터 테이블들과 같아서, 그대로 두면 V3가
+  아무 일도 하지 않고 collation 테스트도 V3 없이 통과하기 때문이다.
+- `.github/workflows/test.yml`의 `migration-immutable` job(PR 전용) - base 브랜치에 있던
+  `db/migration` 파일을 수정·삭제하면 실패한다. `migration` job은 빈 DB에 적용하므로
+  체크섬 이력이 없어 이미 적용된 파일을 고쳐도 통과하는데, 그 구멍을 diff로 메운다.
+  아직 어디에도 배포되지 않은 파일을 고쳐야 하면 PR에 `allow-migration-edit` 라벨을 붙이고
+  커밋을 하나 더 push한다(라벨은 push 때 다시 평가된다).
+- `.github/workflows/test.yml`의 `migration-new` job(PR 전용, DB 없이 git만 본다) - 새로
+  추가된 `db/migration` 파일의 **이름**이 `V<숫자>__설명.sql`인지, **버전**이 base 브랜치의
+  최고 버전보다 큰지 본다. Flyway는 이름 규칙에 안 맞는 파일(`V5_x.sql`처럼 밑줄 하나,
+  소문자 `v5__x.sql`)을 에러 없이 무시하므로 마이그레이션이 조용히 빠진 채 CI가 통과한다.
+  버전이 base보다 낮거나 같으면(병렬 브랜치가 같은 번호를 잡은 경우) `migration` job은
+  V4, V5를 순서대로 적용해 통과하지만, V5까지 적용된 운영 DB에서는 Flyway가
+  `Detected resolved migration not applied to database: 4`로 기동을 거부한다. 같은 job이
+  아래 `migration-upgrade`를 돌릴지도 정한다.
+- `.github/workflows/test.yml`의 `migration-upgrade` job(PR 전용, 새 마이그레이션이 있을
+  때만) - **데이터가 쌓인 DB에 새 마이그레이션을 증분 적용한다.** `migration` job은 빈
+  DB에서 시작하므로 행이 있는 테이블에 DDL이 적용되는지, 이력이 쌓인 DB에서 Flyway 검증이
+  통과하는지를 못 본다. 운영과 같은 순서로 재현한다.
+  1. base 브랜치의 마이그레이션을 V1까지 적용한다 (Flyway CLI 컨테이너)
+  2. V1 스키마에 시드 데이터를 넣는다 (`src/test/resources/db/upgrade-seed/seed-at-v1.sql`)
+  3. base의 나머지 마이그레이션을 적용한다 (Flyway CLI 컨테이너)
+  4. PR의 새 마이그레이션을 적용한다 (`./gradlew migrationTest`, 앱의 Flyway)
+
+  시드는 **V1 시점**에 넣는다. V1은 불변이라 시드가 의존하는 스키마가 변하지 않고, 이후
+  마이그레이션을 전부 통과한 "예전 행"이 되기 때문이다. 값은 일부러 지저분하다(NULL, 중복
+  email, 빈 문자열, 4바이트 이모지, 컬럼 최대 길이, 1,000행이 넘는 `notification_outbox`).
+  새 마이그레이션이 이 값에 깨지면 운영 데이터에서도 깨질 수 있다는 신호다. 그 변경이
+  의도라면 마이그레이션 안에서 데이터를 먼저 정리한다. 시드를 고쳐서 통과시키지 않는다.
+  - 로컬에서 재현한 사례: `ALTER TABLE users MODIFY nickname VARCHAR(50) NOT NULL`을 얹은
+    트리는 빈 DB에서 6/6 통과했지만, 시드가 들어간 DB에서는
+    `Data truncation: Invalid use of NULL value`(MySQL 1138)로 V5가 실패했다.
+  - 기존 파일을 고치거나 지우는 PR(라벨로 `migration-immutable`을 우회한 경우)은 건너뛴다.
+    고친 파일은 base에 이미 적용된 상태를 전제로 할 수 없다. 이 경우 빈 DB 적용은
+    `migration` job이 본다.
+  - 이 job과 시드 파일, `test.yml`을 고치는 PR은 새 마이그레이션이 없어도 이 job이 돈다.
+    검증 장치가 실제 러너에서 도는지 그 PR에서 바로 확인하려는 것이다.
+  - Flyway CLI 이미지(`flyway/flyway:11.7.2`)는 앱이 쓰는 Flyway 버전과 맞춘다. Spring
+    Boot를 올려 Flyway 버전이 바뀌면 `test.yml`의 이미지 태그 두 곳을 같이 올린다
+    (`./gradlew dependencyInsight --dependency flyway-core --configuration runtimeClasspath`로
+    확인한다).
+- **이 검증이 못 잡는 것**: 서버 collation(`utf8mb3_general_ci`, 서비스 컨테이너에서 못
+  바꾼다), 그리고 **규모**. 시드는 천 행 남짓이라 데이터 모양(NULL, 중복, 길이)으로 깨지는
+  것은 잡지만, 행이 많은 테이블의 ALTER 소요와 락 시간은 재현하지 못한다(운영 규모에서
+  별도로 재야 한다). 시드가 담지 못한 데이터 모양(운영에만 있는 값)도 못 잡는다.
 - `MigrationVerificationTest` - 마이그레이션 전건 성공 / 기준선 이후 마이그레이션 존재 /
-  `payload`가 `longtext`(V2 반영) / DB 기본 collation이 테이블들과 일치(V3 반영).
+  `payload`가 `longtext`(V2 반영) / DB 기본 collation이 앱 테이블들과 일치(V3 반영).
+  `flyway_schema_history`는 비교에서 뺀다 - Flyway가 V1보다 먼저 만들어서 그 시점의 DB
+  기본값(운영 초기 상태에서는 `unicode_ci`)을 따르기 때문이다.
 - 로컬 실행: `./gradlew migrationTest`. localhost:3306에 MySQL 8이 필요하고, 포트가
   점유돼 있으면 `MIGRATION_DB_PORT` 등으로 덮어쓴다(`application-migration.yml`).
 
