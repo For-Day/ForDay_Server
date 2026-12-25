@@ -4,6 +4,7 @@ import com.example.ForDay.domain.hobby.dto.response.FastAPIRecommendResDto;
 import com.example.ForDay.domain.hobby.entity.Hobby;
 import com.example.ForDay.domain.record.repository.ActivityRecordRepository;
 import com.example.ForDay.domain.user.entity.User;
+import com.example.ForDay.global.ai.annotation.CallsLlm;
 import com.example.ForDay.global.ai.document.AiCallLog;
 import com.example.ForDay.global.ai.type.AiCallType;
 import com.example.ForDay.global.common.error.exception.CustomException;
@@ -99,6 +100,7 @@ public class AiActivityRecommendService {
     @Value("${ai.temperature}")
     private double temperature;
 
+    @CallsLlm
     public FastAPIRecommendResDto requestActivityRecommendAI(User user, Hobby hobby) {
         String pastActivitiesText = buildPastActivitiesText(user, hobby);
 

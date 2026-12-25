@@ -2,6 +2,7 @@ package com.example.ForDay.global.ai.adapter;
 
 import com.example.ForDay.domain.record.entity.ActivityRecord;
 import com.example.ForDay.domain.record.repository.ActivityRecordRepository;
+import com.example.ForDay.global.ai.annotation.CallsLlm;
 import com.example.ForDay.global.ai.document.AiCallLog;
 import com.example.ForDay.global.ai.service.AiCallLogService;
 import com.example.ForDay.global.ai.type.AiCallType;
@@ -78,6 +79,7 @@ public class FastApiAiInsightAdapter implements AiInsightPort {
     private double temperature;
 
     @Override
+    @CallsLlm
     public String requestActivitySummary(String userId, Long hobbyId, String hobbyName) {
         Map<String, Object> promptVariables = null;
         try {

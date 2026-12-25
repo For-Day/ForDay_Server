@@ -1,11 +1,10 @@
 package com.example.ForDay.domain.hobby.service.v1;
 
-import com.example.ForDay.domain.activity.entity.ActivityRecommendItem;
-import com.example.ForDay.domain.activity.repository.ActivityRecommendItemRepository;
 import com.example.ForDay.domain.activity.repository.ActivityRepository;
 import com.example.ForDay.domain.activity.service.ActivityCacheService;
 import com.example.ForDay.domain.hobby.dto.AiInsightResult;
 import com.example.ForDay.domain.hobby.dto.CoverChangeResult;
+import com.example.ForDay.domain.hobby.dto.HomeHobbySnapshot;
 import com.example.ForDay.domain.hobby.dto.StickerContext;
 import com.example.ForDay.domain.hobby.dto.request.*;
 import com.example.ForDay.domain.hobby.dto.response.*;
@@ -13,12 +12,13 @@ import com.example.ForDay.domain.hobby.command.HobbyCreateCommand;
 import com.example.ForDay.domain.hobby.command.HobbyUpdateCommand;
 import com.example.ForDay.domain.hobby.entity.Hobby;
 import com.example.ForDay.domain.hobby.repository.HobbyRepository;
+import com.example.ForDay.domain.hobby.service.ActivityRecommendTransactionSupport;
 import com.example.ForDay.domain.hobby.service.HobbyAiInsightService;
 import com.example.ForDay.domain.hobby.service.HobbyCoverService;
+import com.example.ForDay.domain.hobby.service.HobbyHomeTransactionSupport;
 import com.example.ForDay.domain.hobby.type.HobbyStatus;
 import com.example.ForDay.domain.hobby.utils.HobbyUtil;
 import com.example.ForDay.domain.hobby.validator.HobbyValidator;
-import com.example.ForDay.domain.notification.service.NotificationService;
 import com.example.ForDay.domain.record.repository.ActivityRecordRepository;
 import com.example.ForDay.domain.record.service.StickerInfoCacheService;
 import com.example.ForDay.domain.record.service.TodayRecordRedisService;
@@ -62,13 +62,13 @@ public class HobbyService {
     private final HobbyAiSummaryService hobbyAiSummaryService;
     private final HobbyCoverService hobbyCoverService;
     private final ImageUrlConverter imageUrlConverter;
-    private final ActivityRecommendItemRepository activityRecommendItemRepository;
     private final HobbyAiInsightService hobbyAiInsightService;
     private final AiActivityRecommendService aiActivityRecommendService;
     private final HobbyUtil hobbyUtil;
     private final StickerInfoCacheService stickerInfoCacheService;
     private final ActivityCacheService activityCacheService;
-    private final NotificationService notificationService;
+    private final HobbyHomeTransactionSupport hobbyHomeTransactionSupport;
+    private final ActivityRecommendTransactionSupport activityRecommendTransactionSupport;
     private final HobbyValidator hobbyValidator;
 
     @Transactional
@@ -92,17 +92,21 @@ public class HobbyService {
         return HobbyCreateResDto.of(savedHobby.getId());
     }
 
-    @Transactional
+    /**
+     * 트랜잭션을 걸지 않는다. 추천 한 번에 LLM을 두 번까지 부르므로(추천 생성 + 활동 요약) 메서드 전체를
+     * 트랜잭션으로 묶으면 응답을 기다리는 내내 DB 커넥션을 쥔다(#429).
+     * 접근 검증(Tx1)과 추천 항목 저장(Tx2)만 각각 짧은 트랜잭션으로 실행한다.
+     */
     public ActivityAIRecommendResDto activityAiRecommend(Long hobbyId, CustomUserDetails user) {
         User currentUser = userUtil.getCurrentUser(user);
-        Hobby hobby = hobbyValidator.validateHobbyAccess(hobbyId, currentUser);
+        Hobby hobby = activityRecommendTransactionSupport.validateAccess(hobbyId, currentUser);
 
         int currentCount = aiCallCountService.increaseAndGet(currentUser.getSocialId(), hobbyId);
 
         try {
             FastAPIRecommendResDto response = aiActivityRecommendService.requestActivityRecommendAI(currentUser, hobby);
             String summary = AiMessageConstants.formatHobbySummary(hobbyAiSummaryService.determine(currentUser, hobby));
-            saveRecommendItems(hobby, response);
+            activityRecommendTransactionSupport.saveItems(hobbyId, response);
 
             return ActivityAIRecommendResDto.of(currentCount, maxCallLimit, summary, response.getActivities());
         } catch (Exception e) {
@@ -166,28 +170,25 @@ public class HobbyService {
         return activityCacheService.getHobbyActivitiesCached(hobbyId, currentUser.getId(), size);
     }
 
-    @Transactional(readOnly = true)
+    /**
+     * 트랜잭션을 걸지 않는다. DB 조회는 {@link HobbyHomeTransactionSupport}의 짧은 읽기 트랜잭션에서 끝내고,
+     * 캐시 미스 시 수 초가 걸리는 AI 요약은 커넥션을 쥐지 않은 채 기다린다(#429).
+     */
     public GetHomeHobbyInfoResDto getHomeHobbyInfo(Long hobbyId, CustomUserDetails user) {
         User currentUser = userUtil.getCurrentUser(user);
         log.info("[GetHomeHobbyInfo] Dashboard inquiry - UserId: {}, TargetHobbyId: {}",
                 currentUser.getId(), hobbyId == null ? "DEFAULT(Latest)" : hobbyId);
 
-        Hobby targetHobby = (hobbyId != null) ? hobbyUtil.getHobby(hobbyId) : hobbyUtil.getLatestInProgressHobby(currentUser);
-
-        if (targetHobby == null) {
+        HomeHobbySnapshot snapshot = hobbyHomeTransactionSupport.loadV1(hobbyId, currentUser);
+        if (snapshot.isEmpty()) {
             return GetHomeHobbyInfoResDto.ofDefault(currentUser.getNickname());
         }
 
-        GetHomeHobbyInfoResDto response = hobbyRepository.getHomeHobbyInfo(targetHobby.getId(), currentUser);
-        if (response == null) {
-            log.warn("[GetHomeHobbyInfo] Failed to fetch hobby data - HobbyId: {}", targetHobby.getId());
-            return GetHomeHobbyInfoResDto.ofDefault(currentUser.getNickname());
-        }
-
+        Hobby targetHobby = snapshot.targetHobby();
         AiInsightResult aiInsight = hobbyAiInsightService.resolveInsight(currentUser, targetHobby);
         log.info("[GetHomeHobbyInfo] Completion - UserId: {}, Hobby: {}, AI Success: {}", currentUser.getId(), targetHobby.getHobbyName(), !aiInsight.summaryText().isEmpty());
 
-        return GetHomeHobbyInfoResDto.of(notificationService.unreadNotificationExists(currentUser), response, currentUser.getNickname(), aiInsight);
+        return GetHomeHobbyInfoResDto.of(snapshot.hasUnreadNotification(), snapshot.response(), currentUser.getNickname(), aiInsight);
     }
 
     @Transactional(readOnly = true)
@@ -440,18 +441,6 @@ public class HobbyService {
     private boolean isTodayRecorded(String userId, Long hobbyId) {
         String key = todayRecordRedisService.createRecordKey(userId, hobbyId);
         return todayRecordRedisService.hasKey(key);
-    }
-
-    private void saveRecommendItems(Hobby hobby, FastAPIRecommendResDto response) {
-        List<ActivityRecommendItem> items = response.getActivities().stream()
-                .map(item -> ActivityRecommendItem.builder()
-                        .hobby(hobby)
-                        .content(item.getContent())
-                        .description(item.getDescription())
-                        .build())
-                .toList();
-
-        activityRecommendItemRepository.saveAll(items);
     }
 
     private Hobby resolveHobby(Long hobbyId, User user) {

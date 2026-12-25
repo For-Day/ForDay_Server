@@ -4,6 +4,7 @@ import com.example.ForDay.domain.activity.dto.response.FastAPIHobbyCardResDto;
 import com.example.ForDay.domain.hobby.entity.Hobby;
 import com.example.ForDay.domain.record.dto.HobbyCardActivityStatDto;
 import com.example.ForDay.domain.record.repository.ActivityRecordRepository;
+import com.example.ForDay.global.ai.annotation.CallsLlm;
 import com.example.ForDay.global.ai.document.AiCallLog;
 import com.example.ForDay.global.ai.type.AiCallType;
 import com.example.ForDay.global.common.error.exception.CustomException;
@@ -30,7 +31,8 @@ import java.util.stream.Collectors;
 public class AiHobbyCardService {
 
     private static final int TOP_ACTIVITY_LIMIT = 5;
-    private static final String DEFAULT_CONTENT = "꾸준히 쌓아온 기록들이 멋진 결실을 맺었네요!";
+    /** 집계할 활동이 없거나, 문구 생성이 실패했을 때 카드에 쓰는 기본 문구. */
+    public static final String DEFAULT_CONTENT = "꾸준히 쌓아온 기록들이 멋진 결실을 맺었네요!";
 
     private static final PromptTemplate HOBBY_CARD_PROMPT = new PromptTemplate("""
             당신은 취미 활동을 한 줄로 요약하는 전문가입니다.
@@ -75,6 +77,7 @@ public class AiHobbyCardService {
     @Value("${ai.temperature}")
     private double temperature;
 
+    @CallsLlm
     public FastAPIHobbyCardResDto requestHobbyCardContentAI(Hobby hobby) {
         List<HobbyCardActivityStatDto> stats =
                 activityRecordRepository.findTopActivityStatsByHobbyId(hobby.getId(), TOP_ACTIVITY_LIMIT);

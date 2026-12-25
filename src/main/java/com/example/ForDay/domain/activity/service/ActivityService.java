@@ -6,6 +6,7 @@ import com.example.ForDay.domain.activity.dto.response.GetRecentActivityListResD
 import com.example.ForDay.domain.activity.entity.Activity;
 import com.example.ForDay.domain.activity.repository.ActivityBulkRepository;
 import com.example.ForDay.domain.activity.repository.ActivityRepository;
+import com.example.ForDay.domain.activity.service.ActivityRecordTransactionSupport.RecordedActivity;
 import com.example.ForDay.domain.activity.utils.ActivityUtil;
 import com.example.ForDay.domain.friend.repository.FriendRelationRepository;
 import com.example.ForDay.domain.friend.type.FriendRelationStatus;
@@ -17,19 +18,14 @@ import com.example.ForDay.domain.hobby.dto.response.RecordActivityResDto;
 import com.example.ForDay.domain.hobby.entity.Hobby;
 import com.example.ForDay.domain.hobby.service.HobbyCardService;
 import com.example.ForDay.domain.hobby.utils.HobbyUtil;
-import com.example.ForDay.domain.record.command.RecordCreateCommand;
-import com.example.ForDay.domain.record.entity.ActivityRecord;
-import com.example.ForDay.domain.record.repository.ActivityRecordRepository;
 import com.example.ForDay.domain.record.service.StickerInfoCacheService;
 import com.example.ForDay.domain.user.entity.User;
-import com.example.ForDay.domain.record.service.TodayRecordRedisService;
 import com.example.ForDay.global.common.error.exception.CustomException;
 import com.example.ForDay.global.common.error.exception.ErrorCode;
 import com.example.ForDay.global.common.response.dto.MessageResDto;
 import com.example.ForDay.global.common.response.message.ActivitySuccessCode;
 import com.example.ForDay.global.oauth.CustomUserDetails;
 import com.example.ForDay.global.util.UserUtil;
-import com.example.ForDay.global.port.ImageLifecyclePort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -46,71 +42,48 @@ public class ActivityService {
 
     private final UserUtil userUtil;
     private final ActivityRepository activityRepository;
-    private final ActivityRecordRepository activityRecordRepository;
-    private final TodayRecordRedisService todayRecordRedisService;
     private final FriendRelationRepository friendRelationRepository;
     private final HobbyUtil hobbyUtil;
     private final HobbyCardService hobbyCardService;
     private final ActivityUtil activityUtil;
-    private final ImageLifecyclePort imageLifecyclePort;
     private final ActivityBulkRepository activityBulkRepository;
     private final StickerInfoCacheService recordRedisService;
     private final ActivityCacheService activityCacheService;
+    private final ActivityRecordTransactionSupport activityRecordTransactionSupport;
 
-    @Transactional
+    /**
+     * 트랜잭션을 걸지 않는다. 기록 저장(Tx)을 먼저 커밋하고, 스티커 66개를 채운 경우에만 트랜잭션 밖에서
+     * 취미 카드(LLM)를 만든다(#429). 카드 생성이 실패해도 이미 커밋된 기록은 롤백되지 않는다.
+     */
     public RecordActivityResDto recordActivity(Long activityId, RecordActivityReqDto reqDto, CustomUserDetails user) {
         User currentUser = userUtil.getCurrentUser(user);
         log.info("[RecordActivity] 시작 - UserId: {}, ActivityId: {}", currentUser.getId(), activityId);
 
-        Activity activity = activityRepository.findByIdAndUserIdWithHobby(activityId, currentUser.getId())
-                .orElseThrow(() -> new CustomException(ErrorCode.ACTIVITY_NOT_FOUND));
-        Hobby hobby = activity.getHobby();
+        RecordedActivity recorded = activityRecordTransactionSupport.record(activityId, reqDto, currentUser);
+        Hobby hobby = recorded.hobby();
 
-        hobby.validateCanRecord();
-        todayRecordRedisService.validateNotRecordedToday(currentUser.getId(), hobby.getId());
-        imageLifecyclePort.validateExists(reqDto.getImageUrl());
-
-        ActivityRecord activityRecord = ActivityRecord.of(hobby, activity, currentUser, toCreateCommand(reqDto));
-        activity.record();
-        currentUser.obtainSticker();
-        activityRecordRepository.save(activityRecord);
-
-        log.info("[RecordActivity] 기록 저장 성공 - RecordId: {}, 현재 스티커 수: {}", activityRecord.getId(), hobby.getCurrentStickerNum());
-
-        if (hobby.isStickerFull()) {
+        recordRedisService.evictRecordCache(hobby.getId(), currentUser.getId());
+        if (recorded.stickerFull()) {
             log.info("[RecordActivity] 취미 완주 달성! 취미 카드 생성을 시작합니다. HobbyId: {}", hobby.getId());
             createHobbyCard(hobby, currentUser);
         }
-        todayRecordRedisService.markAsRecorded(currentUser.getId(), hobby.getId());
-        recordRedisService.evictRecordCache(hobby.getId(), currentUser.getId());
 
-        return RecordActivityResDto.of(hobby, activityRecord, activity, reqDto.getSticker(), isCheckStickerFull(hobby));
+        return RecordActivityResDto.of(hobby, recorded.activityRecord(), recorded.activity(), reqDto.getSticker(), isCheckStickerFull(hobby));
     }
 
-    @Transactional
+    /** {@link #recordActivity}와 같은 구조의 테스트용 변형. */
     public RecordActivityResDto testRecordActivity(Long activityId, RecordActivityReqDto reqDto, CustomUserDetails user) {
         User currentUser = userUtil.getCurrentUser(user);
 
-        Activity activity = activityRepository.findByIdAndUserIdWithHobby(activityId, currentUser.getId())
-                .orElseThrow(() -> new CustomException(ErrorCode.ACTIVITY_NOT_FOUND));
-        Hobby hobby = activity.getHobby();
+        RecordedActivity recorded = activityRecordTransactionSupport.testRecord(activityId, reqDto, currentUser);
+        Hobby hobby = recorded.hobby();
 
-        if (isCheckStickerFull(hobby)) throw new CustomException(ErrorCode.STICKER_COMPLETION_REACHED);
-        hobby.validateInProgress();
-        imageLifecyclePort.validateExists(reqDto.getImageUrl());
-
-        ActivityRecord activityRecord = ActivityRecord.of(hobby, activity, currentUser, toCreateCommand(reqDto));
-
-        activity.record();
-        currentUser.obtainSticker();
-        activityRecordRepository.save(activityRecord);
-
-        if (Objects.equals(hobby.getCurrentStickerNum(), STICKER_COMPLETE_COUNT)) {
+        recordRedisService.evictRecordCache(hobby.getId(), currentUser.getId());
+        if (recorded.stickerFull()) {
             createHobbyCard(hobby, currentUser);
         }
-        recordRedisService.evictRecordCache(hobby.getId(), currentUser.getId());
 
-        return RecordActivityResDto.of(hobby, activityRecord, activity, reqDto.getSticker(), isCheckStickerFull(hobby));
+        return RecordActivityResDto.of(hobby, recorded.activityRecord(), recorded.activity(), reqDto.getSticker(), isCheckStickerFull(hobby));
     }
 
     @Transactional(readOnly = true)
@@ -195,35 +168,30 @@ public class ActivityService {
 
         return AddActivityResDto.of(activities.size());
     }
+    /**
+     * 기록은 이미 커밋된 뒤다. 카드를 못 만들어도 기록을 되돌릴 수 없고(되돌리면 같은 날 다시 기록하는 순간
+     * 스티커가 이중으로 쌓인다), 응답을 실패로 내리면 클라이언트가 "기록 실패"로 오해해 재시도하다
+     * {@code STICKER_COMPLETION_REACHED}를 받는다. 그래서 예외를 삼키고 로그만 남긴다.
+     * LLM 실패는 {@link HobbyCardService}가 기본 문구 카드로 흡수하므로 여기까지 오는 것은 DB·S3 같은 그 외 실패다.
+     */
     private void createHobbyCard(Hobby hobby, User currentUser) {
         log.info("[HobbyCard] 생성 프로세스 시작 - 사용자: {}, 취미: {}", currentUser.getId(), hobby.getId());
 
         try {
             hobbyCardService.createHobbyCard(currentUser, hobby);
             currentUser.obtainHobbyCard();
-
         } catch (Exception e) {
-            todayRecordRedisService.deleteTodayRecordKey(currentUser.getId(), hobby.getId());
-            log.error("[AI-HOBBY-CARD][ERROR] FastAPI 호출 실패: {}", e.getMessage());
-            throw new CustomException(ErrorCode.AI_SERVICE_ERROR);
+            log.error("[HobbyCard][ERROR] 기록은 커밋됐으나 취미 카드 생성에 실패 - 사용자: {}, 취미: {}, 원인: {}",
+                    currentUser.getId(), hobby.getId(), e.getMessage(), e);
         }
     }
 
-    private static boolean isCheckStickerFull(Hobby hobby) {
+    static boolean isCheckStickerFull(Hobby hobby) {
         if (hobby.getCurrentStickerNum() == null || hobby.getGoalDays() == null) {
             return false;
         }
         return Objects.equals(hobby.getCurrentStickerNum().intValue(), STICKER_COMPLETE_COUNT)
                 && Objects.equals(hobby.getGoalDays().intValue(), STICKER_COMPLETE_COUNT);
-    }
-
-    private RecordCreateCommand toCreateCommand(RecordActivityReqDto reqDto) {
-        return new RecordCreateCommand(
-                reqDto.getSticker(),
-                reqDto.getMemo(),
-                reqDto.getVisibility(),
-                reqDto.getImageUrl()
-        );
     }
 
     private void validateTargetUser(String currentUserId, ActivityRecordCollectInfo target) {
