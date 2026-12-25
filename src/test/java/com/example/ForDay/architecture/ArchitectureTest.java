@@ -68,11 +68,20 @@ class ArchitectureTest {
             };
 
     /**
-     * Spring AI의 {@code ChatClient}(와 그 요청·응답 스펙)를 호출하는 메서드. 설정 클래스는 빈을 조립할 뿐
-     * 호출하지 않으므로, 측정용 가짜 모델({@code global.measure})과 함께 뺀다.
+     * Spring AI의 {@code ChatClient}(와 그 중첩 요청·응답 스펙, 즉 {@code prompt().call()} 체인)를 호출하는
+     * 메서드. LLM 호출을 <b>시작하는</b> 진입점만 잡는다.
+     *
+     * <p>{@code org.springframework.ai.chat.client} 패키지 전체로 잡으면 어드바이저가 쓰는
+     * {@code ChatClientRequest}·{@code ChatClientResponse}·{@code CallAdvisorChain}까지 걸려서, 호출 사슬을
+     * 통과시키거나 응답 필드를 읽기만 하는 메서드({@code AiCallMetricsAdvisor})가 오탐이 된다(#426).
+     * 그래서 {@code ChatClient} 본체와 {@code ChatClient$...} 중첩 타입으로 좁힌다.
+     *
+     * <p>설정 클래스는 빈을 조립할 뿐 호출하지 않으므로, 측정용 가짜 모델({@code global.measure})과 함께 뺀다.
      */
     private static final DescribedPredicate<JavaMethod> ChatClient를_직접_쓰는_메서드 =
             new DescribedPredicate<>("ChatClient를 직접 호출하는 메서드") {
+                private static final String CHAT_CLIENT = "org.springframework.ai.chat.client.ChatClient";
+
                 @Override
                 public boolean test(JavaMethod method) {
                     String owner = method.getOwner().getPackageName();
@@ -81,8 +90,10 @@ class ArchitectureTest {
                         return false;
                     }
                     return method.getMethodCallsFromSelf().stream()
-                            .anyMatch(call -> call.getTargetOwner().getPackageName()
-                                    .startsWith("org.springframework.ai.chat.client"));
+                            .anyMatch(call -> {
+                                String target = call.getTargetOwner().getName();
+                                return target.equals(CHAT_CLIENT) || target.startsWith(CHAT_CLIENT + "$");
+                            });
                 }
             };
 
