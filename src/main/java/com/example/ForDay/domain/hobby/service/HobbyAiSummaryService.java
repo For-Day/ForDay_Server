@@ -3,6 +3,7 @@ package com.example.ForDay.domain.hobby.service;
 import com.example.ForDay.domain.hobby.entity.Hobby;
 import com.example.ForDay.domain.record.repository.ActivityRecordRepository;
 import com.example.ForDay.domain.user.entity.User;
+import com.example.ForDay.global.ai.annotation.CallsLlm;
 import com.example.ForDay.global.port.AiInsightPort;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -38,8 +39,11 @@ public class HobbyAiSummaryService {
     private final AiInsightPort aiInsightPort;
 
     /**
+     * 캐시 미스일 때 LLM을 호출하므로 {@code @Transactional} 안에서 부르지 않는다({@link CallsLlm}).
+     *
      * @return 요약문. 기록이 부족하거나 생성에 실패하면 빈 문자열.
      */
+    @CallsLlm
     public String determine(User user, Hobby hobby) {
         LocalDateTime since = LocalDateTime.now().minusDays(RECENT_DAYS);
         long recordCount = activityRecordRepository.countByUserIdAndHobbyIdAndCreatedAtAfterAndDeletedFalse(

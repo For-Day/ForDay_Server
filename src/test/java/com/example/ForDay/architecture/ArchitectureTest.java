@@ -13,6 +13,7 @@ import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
+import com.example.ForDay.global.ai.annotation.CallsLlm;
 import com.example.ForDay.global.port.PushSenderPort;
 import org.springframework.data.redis.core.RedisHash;
 import org.springframework.transaction.annotation.Transactional;
@@ -63,6 +64,25 @@ class ArchitectureTest {
                 public boolean test(JavaMethod method) {
                     return method.isAnnotatedWith(Transactional.class)
                             || method.getOwner().isAnnotatedWith(Transactional.class);
+                }
+            };
+
+    /**
+     * Spring AI의 {@code ChatClient}(와 그 요청·응답 스펙)를 호출하는 메서드. 설정 클래스는 빈을 조립할 뿐
+     * 호출하지 않으므로, 측정용 가짜 모델({@code global.measure})과 함께 뺀다.
+     */
+    private static final DescribedPredicate<JavaMethod> ChatClient를_직접_쓰는_메서드 =
+            new DescribedPredicate<>("ChatClient를 직접 호출하는 메서드") {
+                @Override
+                public boolean test(JavaMethod method) {
+                    String owner = method.getOwner().getPackageName();
+                    if (!owner.startsWith("com.example.ForDay")
+                            || owner.contains(".global.measure") || owner.contains(".config")) {
+                        return false;
+                    }
+                    return method.getMethodCallsFromSelf().stream()
+                            .anyMatch(call -> call.getTargetOwner().getPackageName()
+                                    .startsWith("org.springframework.ai.chat.client"));
                 }
             };
 
@@ -167,6 +187,18 @@ class ArchitectureTest {
             methods().that(트랜잭션_경계_안의_메서드)
                     .should(푸시를_직접_발송하지_않는다())
                     .because("커밋 전에 발송하면 롤백돼도 알림이 나간다 - Outbox 경로를 쓴다");
+
+    @ArchTest
+    static final ArchRule S6_트랜잭션_안에서_LLM을_직접_호출하지_않는다 =
+            methods().that(트랜잭션_경계_안의_메서드)
+                    .should(LLM을_직접_호출하지_않는다())
+                    .because("LLM 응답을 기다리는 내내 DB 커넥션을 쥔다 - 풀 크기 ÷ LLM 지연이 처리량 상한이 된다(#429)");
+
+    @ArchTest
+    static final ArchRule S7_ChatClient를_직접_쓰는_메서드는_CallsLlm이다 =
+            methods().that(ChatClient를_직접_쓰는_메서드)
+                    .should().beAnnotatedWith(CallsLlm.class)
+                    .because("S6은 @CallsLlm이 붙은 메서드만 추적한다 - 새 LLM 진입점이 표시 없이 생기면 검사에서 빠진다");
 
     // ==================== OCP / LSP ====================
 
@@ -286,6 +318,37 @@ class ArchitectureTest {
                     if (call.getTargetOwner().isAssignableTo(PushSenderPort.class)) {
                         events.add(SimpleConditionEvent.violated(item, String.format(
                                 "%s 가 트랜잭션 안에서 %s 를 직접 호출한다 - Outbox 경로로 바꿀 것",
+                                item.getFullName(), call.getTarget().getFullName())));
+                    }
+                }
+            }
+        };
+    }
+
+    /**
+     * 직접 호출만 본다. {@code @CallsLlm}이 붙은 메서드를 호출하는지만 확인하므로, 표시 없는 메서드가
+     * LLM 호출을 감싸고 있으면 놓친다(감싼 메서드에는 사람이 표시를 단다). 람다 안의 호출도 본문이
+     * 합성 메서드로 빠져 추적하지 못한다. S5와 같은 의도적인 범위다.
+     *
+     * <p>{@code @CallsLlm}이면서 {@code @Transactional}인 메서드는 호출 대상이 없어도 위반이다.
+     * 자기 안에서 LLM을 부르거나 부르는 메서드를 감싸고 있다는 표시이기 때문이다.
+     */
+    private static ArchCondition<JavaMethod> LLM을_직접_호출하지_않는다() {
+        return new ArchCondition<>("@CallsLlm 메서드를 호출하지 않아야 하고, 스스로도 @CallsLlm이 아니어야 한다") {
+            @Override
+            public void check(JavaMethod item, ConditionEvents events) {
+                if (item.isAnnotatedWith(CallsLlm.class)) {
+                    events.add(SimpleConditionEvent.violated(item, String.format(
+                            "%s 는 @CallsLlm인데 트랜잭션 안에 있다 - 트랜잭션 밖으로 뺄 것",
+                            item.getFullName())));
+                }
+                for (JavaMethodCall call : item.getMethodCallsFromSelf()) {
+                    boolean llm = call.getTarget().resolveMember()
+                            .map(target -> target.isAnnotatedWith(CallsLlm.class))
+                            .orElse(false);
+                    if (llm) {
+                        events.add(SimpleConditionEvent.violated(item, String.format(
+                                "%s 가 트랜잭션 안에서 LLM 호출(%s)을 한다 - 트랜잭션 밖으로 분리할 것",
                                 item.getFullName(), call.getTarget().getFullName())));
                     }
                 }

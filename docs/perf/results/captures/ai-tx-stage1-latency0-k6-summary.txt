@@ -1,0 +1,65 @@
+
+
+  █ THRESHOLDS 
+
+    http_req_duration{scenario:home_cold}
+    ✓ 'max>=0' max=559.8ms
+
+    http_req_duration{scenario:light_db}
+    ✓ 'max>=0' max=98.31ms
+
+    http_req_duration{scenario:record_complete}
+    ✓ 'max>=0' max=381.34ms
+
+    http_req_failed{scenario:home_cold}
+    ✓ 'rate>=0' rate=0.00%
+
+    http_req_failed{scenario:light_db}
+    ✓ 'rate>=0' rate=0.00%
+
+    http_req_failed{scenario:record_complete}
+    ✓ 'rate>=0' rate=0.00%
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 2103    25.80265/s
+    checks_succeeded...: 100.00% 2103 out of 2103
+    checks_failed......: 0.00%   0 out of 2103
+
+    ✓ light 2xx
+    ✓ home 2xx
+    ✓ record 2xx
+
+    CUSTOM
+    home_ok..........................: 601    7.373939/s
+    light_ok.........................: 1201   14.735608/s
+    record_ok........................: 301    3.693104/s
+
+    HTTP
+    http_req_duration................: avg=26.64ms min=4.18ms  med=14.49ms max=940.18ms p(90)=47.92ms  p(95)=78.51ms 
+      { expected_response:true }.....: avg=26.64ms min=4.18ms  med=14.49ms max=940.18ms p(90)=47.92ms  p(95)=78.51ms 
+      { scenario:home_cold }.........: avg=55.92ms min=19.53ms med=36.78ms max=559.8ms  p(90)=105.22ms p(95)=161.89ms
+      { scenario:light_db }..........: avg=10.98ms min=5.32ms  med=9.48ms  max=98.31ms  p(90)=15.93ms  p(95)=20.05ms 
+      { scenario:record_complete }...: avg=50.48ms min=23.01ms med=38.12ms max=381.34ms p(90)=84.08ms  p(95)=111.7ms 
+    http_req_failed..................: 0.00%  0 out of 3114
+      { scenario:home_cold }.........: 0.00%  0 out of 601
+      { scenario:light_db }..........: 0.00%  0 out of 1201
+      { scenario:record_complete }...: 0.00%  0 out of 301
+    http_reqs........................: 3114   38.207062/s
+
+    EXECUTION
+    iteration_duration...............: avg=30.16ms min=5.32ms  med=15.77ms max=560.31ms p(90)=59.44ms  p(95)=90.24ms 
+    iterations.......................: 2103   25.80265/s
+    vus..............................: 0      min=0         max=7  
+    vus_max..........................: 110    min=110       max=110
+
+    NETWORK
+    data_received....................: 2.6 MB 32 kB/s
+    data_sent........................: 929 kB 11 kB/s
+
+
+
+
+time="2026-12-24T14:11:28+09:00" level=info msg="[setup] 사전 점검 통과. 조건: LLM 지연 0ms, 실패율 0, 홈 10/s, 완주 5/s, 무관 20/s, 60초" source=console
+time="2026-12-24T14:12:28+09:00" level=info msg="[teardown] /measure/ai/stats = {\"설정\":{\"LLM_지연_ms\":0,\"LLM_실패율\":0,\"S3_copy_지연_ms(가정값)\":0},\"가짜_LLM\":{\"호출수\":902,\"실패수\":0,\"지금_응답_대기중\":0},\"DB\":{\"취미카드_생성수\":301,\"측정유저수\":1000,\"완주_확정_취미수\":301,\"완주_대기_취미수\":699}}" source=console

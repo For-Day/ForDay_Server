@@ -7,6 +7,7 @@ import com.example.ForDay.domain.hobby.repository.HobbyCardRepository;
 import com.example.ForDay.domain.record.entity.ActivityRecord;
 import com.example.ForDay.domain.record.repository.ActivityRecordRepository;
 import com.example.ForDay.domain.user.entity.User;
+import com.example.ForDay.global.ai.annotation.CallsLlm;
 import com.example.ForDay.global.ai.service.AiHobbyCardService;
 import com.example.ForDay.global.port.ImageUrlPort;
 import com.example.ForDay.global.port.ImageLifecyclePort;
@@ -31,15 +32,31 @@ public class HobbyCardService {
     private final ImageLifecyclePort imageLifecyclePort;
     private final AiHobbyCardService aiHobbyCardService;
 
+    /**
+     * 트랜잭션 밖에서 부른다(LLM 호출이 있다, {@link CallsLlm}). 기록은 이미 커밋된 뒤라 카드를 못 만들면
+     * 되돌릴 방법이 없으므로, 문구 생성(LLM)이 실패하면 기본 문구로 카드를 만든다. 카드 목록을 내려주는
+     * 응답 계약은 그대로다 - "카드가 아직 없는" 상태를 새로 만들지 않는다.
+     */
+    @CallsLlm
     public HobbyCard createHobbyCard(User user, Hobby hobby) {
-        FastAPIHobbyCardResDto response = aiHobbyCardService.requestHobbyCardContentAI(hobby);
+        String content = resolveContent(hobby);
         String hobbyCardImageUrl = resolveHobbyCardImageUrl(hobby);
 
-        HobbyCard hobbyCard = HobbyCard.of(user, hobby, response.getContent(), hobbyCardImageUrl);
+        HobbyCard hobbyCard = HobbyCard.of(user, hobby, content, hobbyCardImageUrl);
         hobbyCardRepository.save(hobbyCard);
 
         log.info("[HobbyCard] 생성 완료 - 카드ID: {}, 사용자: {}", hobbyCard.getId(), user.getId());
         return hobbyCard;
+    }
+
+    private String resolveContent(Hobby hobby) {
+        try {
+            FastAPIHobbyCardResDto response = aiHobbyCardService.requestHobbyCardContentAI(hobby);
+            return response.getContent();
+        } catch (Exception e) {
+            log.warn("[HobbyCard] AI 문구 생성 실패 - 기본 문구로 카드를 만든다. hobbyId: {}, 원인: {}", hobby.getId(), e.getMessage());
+            return AiHobbyCardService.DEFAULT_CONTENT;
+        }
     }
 
     private String resolveHobbyCardImageUrl(Hobby hobby) {

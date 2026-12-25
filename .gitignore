@@ -64,3 +64,6 @@ prod-schema-*.sql
 # 설계 문서·장애 이력 문서는 로컬에서만 관리한다 (README는 계속 추적)
 docs/design/
 docs/incidents/
+
+# 이력서·자소서·면접 준비용 STAR 정리는 로컬에서만 관리한다. 측정 근거는 docs/perf/에 있다.
+docs/portfolio/
