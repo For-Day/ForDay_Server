@@ -24,6 +24,18 @@ public class NotificationEventDto {
     private String body;
     private Map<String, String> data;
 
+    /** 같은 알림의 제목·본문만 바꾼 사본. 묶음 푸시가 발행 시점에 문구를 건수에 맞게 다시 만들 때 쓴다. */
+    public NotificationEventDto withContent(String title, String body) {
+        return NotificationEventDto.builder()
+                .notificationId(notificationId)
+                .receiverId(receiverId)
+                .fcmTokens(fcmTokens)
+                .title(title)
+                .body(body)
+                .data(data)
+                .build();
+    }
+
     public static NotificationEventDto of(Long notificationId, User receiver, List<String> tokens, String title, String body, Map<String, String> data) {
         return NotificationEventDto.builder()
                 .notificationId(notificationId)

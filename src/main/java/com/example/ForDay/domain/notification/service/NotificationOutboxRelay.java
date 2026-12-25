@@ -9,6 +9,8 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 
 /**
@@ -34,7 +36,9 @@ public class NotificationOutboxRelay {
 
     @Scheduled(fixedDelay = 1000)
     public void relay() {
-        List<Long> pendingIds = outboxRepository.findPendingIds(PageRequest.of(0, BATCH_SIZE));
+        // 묶음(후행) 행은 dispatchAfter가 지나기 전에는 후보에서 빠진다.
+        List<Long> pendingIds = outboxRepository.findPendingIds(
+                LocalDateTime.now(ZoneId.of("Asia/Seoul")), PageRequest.of(0, BATCH_SIZE));
 
         // 건별로 독립 트랜잭션을 잡는다(itemPublisher 안에서) - 한 건의 발행 실패나
         // 락 대기가 나머지 건의 발행을 막지 않게 하기 위해서다.

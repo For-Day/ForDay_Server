@@ -6,8 +6,6 @@ import com.example.ForDay.domain.notification.dto.response.GetNotificationListRe
 import com.example.ForDay.domain.notification.dto.response.GetPushNotificationToggleResDto;
 import com.example.ForDay.domain.notification.dto.response.SendPushMessageResDto;
 import com.example.ForDay.domain.notification.dto.response.UpdatePushNotificationToggleResDto;
-import com.example.ForDay.domain.notification.entity.NotificationOutbox;
-import com.example.ForDay.domain.notification.repository.NotificationOutboxRepository;
 import com.example.ForDay.domain.notification.type.NotificationFilterType;
 import com.example.ForDay.domain.notification.type.NotificationType;
 import com.example.ForDay.domain.notification.utils.NotificationMessageGenerator;
@@ -31,6 +29,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -40,8 +40,10 @@ import java.util.Objects;
 @Service
 @RequiredArgsConstructor
 public class NotificationService {
+    private static final ZoneId SEOUL = ZoneId.of("Asia/Seoul");
+
     private final NotificationDocumentService notificationDocumentService;
-    private final NotificationOutboxRepository notificationOutboxRepository;
+    private final NotificationOutboxEnqueuer outboxEnqueuer;
     private final FcmTokenRepository fcmTokenRepository;
     private final ObjectMapper objectMapper;
     private final UserUtil userUtil;
@@ -132,7 +134,10 @@ public class NotificationService {
                     pushReactionBody,
                     NotificationMessageGenerator.createDataForReaction(recordId, notificationId)
             );
-            notificationOutboxRepository.save(NotificationOutbox.pending(notificationId, toJson(event)));
+            // 같은 (수신자, 기록)에 반응이 연달아 달리면 푸시를 윈도우 단위로 묶는다.
+            // 인앱 알림(위 Mongo 저장)은 건별로 그대로 남고, 묶이는 것은 푸시뿐이다.
+            String groupKey = receiver.getId() + ":" + recordId;
+            outboxEnqueuer.enqueue(notificationId, toJson(event), groupKey, LocalDateTime.now(SEOUL));
         }
     }
 
