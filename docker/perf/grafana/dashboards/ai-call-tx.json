@@ -1,0 +1,371 @@
+{
+  "uid": "forday-ai-tx-perf",
+  "title": "ForDay - AI 호출 트랜잭션 측정 (#429)",
+  "tags": [
+    "forday",
+    "perf",
+    "ai"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "응답시간 p95 (엔드포인트별) - 피해 범위",
+      "description": "setting(LLM 무관 조회)의 p95가 올라가면 LLM 지연이 무관한 API까지 번진 것. 이 패널이 1단계의 핵심 증거.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "forday-prom"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, uri) (rate(http_server_requests_seconds_bucket{job=\"forday-app\",uri=~\"/api/v2/hobbies/home|.*/record|/api/v2/hobbies/setting\"}[30s])))",
+          "legendFormat": "{{uri}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "LLM 응답 대기 호출 수 vs DB 커넥션 사용 수",
+      "description": "inflight가 늘 때 active가 같이 max에 붙으면 트랜잭션 안에서 LLM을 기다리며 커넥션을 쥐고 있다는 뜻. 분리 후(2단계)에는 inflight가 올라도 active가 따라가지 않아야 한다.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "forday-prom"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Hikari max"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "measure_ai_inflight{job=\"forday-app\"}",
+          "legendFormat": "LLM 대기 중 호출 (inflight)"
+        },
+        {
+          "refId": "B",
+          "expr": "hikaricp_connections_active{job=\"forday-app\"}",
+          "legendFormat": "Hikari active"
+        },
+        {
+          "refId": "C",
+          "expr": "hikaricp_connections_max{job=\"forday-app\"}",
+          "legendFormat": "Hikari max"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "DB 커넥션 풀 (HikariCP)",
+      "description": "pending이 0보다 크면 스레드가 커넥션을 기다리는 중.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "forday-prom"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "max"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hikaricp_connections_active{job=\"forday-app\"}",
+          "legendFormat": "active"
+        },
+        {
+          "refId": "B",
+          "expr": "hikaricp_connections_pending{job=\"forday-app\"}",
+          "legendFormat": "pending(대기)"
+        },
+        {
+          "refId": "C",
+          "expr": "hikaricp_connections_max{job=\"forday-app\"}",
+          "legendFormat": "max"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "커넥션 획득 대기 시간 (최대)",
+      "description": "풀에서 커넥션을 받기까지 기다린 최대 시간. 기본 connectionTimeout(30초)에 닿으면 요청이 500으로 실패한다.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "forday-prom"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "hikaricp_connections_acquire_seconds_max{job=\"forday-app\"}",
+          "legendFormat": "acquire max"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "톰캣 스레드 점유",
+      "description": "busy가 max에 붙으면 스레드 풀 고갈. 분리 후에도 LLM을 기다리는 동안 요청 스레드는 점유된다(2단계에서 남는 문제).",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "forday-prom"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "max"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "fill": "dash",
+                  "dash": [
+                    10,
+                    10
+                  ]
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "red"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "tomcat_threads_busy_threads{job=\"forday-app\"}",
+          "legendFormat": "busy"
+        },
+        {
+          "refId": "B",
+          "expr": "tomcat_threads_config_max_threads{job=\"forday-app\"}",
+          "legendFormat": "max"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "처리량 / 결과 (엔드포인트·outcome별)",
+      "description": "SUCCESS 외 SERVER_ERROR(5xx)·CLIENT_ERROR가 생기는 시점을 본다.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "forday-prom"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 12,
+        "y": 18
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (uri, outcome) (rate(http_server_requests_seconds_count{job=\"forday-app\",uri=~\"/api/v2/hobbies/home|.*/record|/api/v2/hobbies/setting\"}[30s]))",
+          "legendFormat": "{{uri}} {{outcome}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "가짜 LLM 호출률 (성공/실패)",
+      "description": "주입한 실패율이 실제로 적용되는지, 호출이 몇 건 나갔는지 확인한다.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "forday-prom"
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 27
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (outcome) (rate(measure_ai_calls_total{job=\"forday-app\"}[30s]))",
+          "legendFormat": "{{outcome}}"
+        }
+      ]
+    }
+  ]
+}
