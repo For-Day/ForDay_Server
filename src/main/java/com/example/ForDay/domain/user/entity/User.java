@@ -60,9 +60,17 @@ public class User extends BaseTimeEntity {
     @Builder.Default
     private String profileImageUrl = null;
 
+    /**
+     * 쓰지 않는다(#435). 응답의 스티커 수는 {@code HobbyRepository#sumCurrentStickerNumByUserId}로 집계한다.
+     * 예전에 올리던 값은 준영속 엔티티를 고치는 것이라 저장된 적이 없다. 컬럼 삭제는 별도 마이그레이션으로 한다.
+     */
     @Builder.Default
     private Integer totalCollectedStickerCount = 0;
 
+    /**
+     * 쓰지 않는다(#435). 응답의 카드 수는 {@code HobbyCardRepository#countByUserId}로 센다.
+     * 예전에 올리던 값은 준영속 엔티티를 고치는 것이라 저장된 적이 없다. 컬럼 삭제는 별도 마이그레이션으로 한다.
+     */
     @Builder.Default
     private Integer hobbyCardCount = 0;
 
@@ -101,20 +109,8 @@ public class User extends BaseTimeEntity {
         this.termsConsentCompleted = true;
     }
 
-    public void obtainSticker() {
-        this.totalCollectedStickerCount++;
-    }
-
     public void updateProfileImage(String profileImageUrl) {
         this.profileImageUrl = profileImageUrl;
-    }
-
-    public Integer getTotalCollectedStickerCount() {
-        return totalCollectedStickerCount == null ? 0 : totalCollectedStickerCount;
-    }
-
-    public void obtainHobbyCard() {
-        this.hobbyCardCount++;
     }
 
     public void switchAccount(String email, Role role, SocialType socialType, String socialId) {

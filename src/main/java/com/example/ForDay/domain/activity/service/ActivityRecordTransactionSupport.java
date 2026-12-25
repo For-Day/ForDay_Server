@@ -64,7 +64,6 @@ class ActivityRecordTransactionSupport {
 
         ActivityRecord activityRecord = ActivityRecord.of(hobby, activity, currentUser, toCreateCommand(reqDto));
         activity.record();
-        currentUser.obtainSticker();
         activityRecordRepository.save(activityRecord);
 
         log.info("[RecordActivity] 기록 저장 성공 - RecordId: {}, 현재 스티커 수: {}", activityRecord.getId(), hobby.getCurrentStickerNum());
@@ -87,7 +86,6 @@ class ActivityRecordTransactionSupport {
         ActivityRecord activityRecord = ActivityRecord.of(hobby, activity, currentUser, toCreateCommand(reqDto));
 
         activity.record();
-        currentUser.obtainSticker();
         activityRecordRepository.save(activityRecord);
 
         boolean stickerFull = Objects.equals(hobby.getCurrentStickerNum(), STICKER_COMPLETE_COUNT);

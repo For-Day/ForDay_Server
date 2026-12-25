@@ -8,11 +8,14 @@ import com.example.ForDay.domain.friend.entity.FriendRelation;
 import com.example.ForDay.domain.friend.repository.FriendRelationRepository;
 import com.example.ForDay.domain.friend.type.FriendRelationStatus;
 import com.example.ForDay.domain.hobby.entity.Hobby;
+import com.example.ForDay.domain.hobby.entity.HobbyCard;
+import com.example.ForDay.domain.hobby.repository.HobbyCardRepository;
 import com.example.ForDay.domain.hobby.repository.HobbyRepository;
 import com.example.ForDay.domain.hobby.type.HobbyStatus;
 import com.example.ForDay.domain.record.entity.ActivityRecord;
 import com.example.ForDay.domain.record.repository.ActivityRecordRepository;
 import com.example.ForDay.domain.record.type.RecordVisibility;
+import com.example.ForDay.domain.user.dto.response.GetHobbyInProgressResDto;
 import com.example.ForDay.domain.user.dto.response.GetUserFeedListResDto;
 import com.example.ForDay.domain.user.entity.User;
 import com.example.ForDay.domain.user.repository.UserRepository;
@@ -43,6 +46,9 @@ class UserServiceTest extends IntegrationTestSupport {
 
     @Autowired
     ActivityRepository activityRepository;
+
+    @Autowired
+    HobbyCardRepository hobbyCardRepository;
 
     @Autowired
     ActivityRecordRepository activityRecordRepository;
@@ -235,6 +241,63 @@ class UserServiceTest extends IntegrationTestSupport {
         });
 
         assertEquals(ErrorCode.ACTIVITY_RECORD_NOT_FOUND, exception.getErrorCode());
+    }
+
+    /**
+     * #435: 취미 카드 수가 항상 0으로 내려갔다. 예전에는 users.hobby_card_count 컬럼을 읽었는데, 그 값을
+     * 올리는 {@code User#obtainHobbyCard()}가 준영속 엔티티(JwtTokenFilter가 조회)에 걸려 저장되지 않았다.
+     * users 컬럼은 건드리지 않은 채(0) 카드 행만 만들어도 카드 수가 맞게 내려가야 한다.
+     */
+    @Test
+    void 취미카드_수는_users_컬럼이_아니라_hobby_cards_행_수로_내려간다() {
+        // given: A는 카드 2장, B는 1장. 두 사용자 모두 users.hobby_card_count는 0 그대로다.
+        User userA = saveUser("카드 주인A", "social_card_a");
+        User userB = saveUser("조회자B", "social_card_b");
+        Hobby hobbyA1 = saveHobby(userA, "취미A1");
+        Hobby hobbyA2 = saveHobby(userA, "취미A2");
+        Hobby hobbyB = saveHobby(userB, "취미B");
+        hobbyCardRepository.save(HobbyCard.of(userA, hobbyA1, "문구1", null));
+        hobbyCardRepository.save(HobbyCard.of(userA, hobbyA2, "문구2", null));
+        hobbyCardRepository.save(HobbyCard.of(userB, hobbyB, "문구3", null));
+        assertEquals(0, userA.getHobbyCardCount());
+
+        // when / then: 자기 탭, 다른 사람이 보는 탭 모두 대상 사용자의 카드 수다
+        GetHobbyInProgressResDto mine = userService.getHobbyInProgress(new CustomUserDetails(userA), null);
+        assertEquals(2, mine.getHobbyCardCount());
+
+        GetHobbyInProgressResDto viewedByB = userService.getHobbyInProgress(new CustomUserDetails(userB), userA.getId());
+        assertEquals(2, viewedByB.getHobbyCardCount());
+    }
+
+    @Test
+    void 취미카드가_없으면_카드_수는_0이다() {
+        User userA = saveUser("카드 없는A", "social_card_none");
+        saveHobby(userA, "취미A1");
+
+        GetHobbyInProgressResDto response = userService.getHobbyInProgress(new CustomUserDetails(userA), null);
+
+        assertEquals(0, response.getHobbyCardCount());
+        assertEquals(1, response.getInProgressHobbyCount());
+    }
+
+    private User saveUser(String nickname, String socialId) {
+        return userRepository.save(User.builder()
+                .nickname(nickname)
+                .role(Role.USER)
+                .socialType(SocialType.KAKAO)
+                .socialId(socialId)
+                .build());
+    }
+
+    private Hobby saveHobby(User user, String name) {
+        return hobbyRepository.save(Hobby.builder()
+                .user(user)
+                .hobbyName(name)
+                .hobbyPurpose("취미목적")
+                .hobbyTimeMinutes(30)
+                .executionCount(4)
+                .status(HobbyStatus.IN_PROGRESS)
+                .build());
     }
 
     private ActivityRecord createRecord(User userA, RecordVisibility visibility) {
