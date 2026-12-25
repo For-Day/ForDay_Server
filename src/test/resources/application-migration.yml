@@ -28,5 +28,5 @@ spring:
 
   flyway:
     enabled: true
-    baseline-on-migrate: true
-    baseline-version: 1
+    # 빈 DB에 V1부터 적용한다. baseline-on-migrate를 두면 비어 있지 않은 DB에서 V1을
+    # 건너뛰어 검증이 의미를 잃으므로 두지 않는다.

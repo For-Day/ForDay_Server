@@ -82,10 +82,11 @@ jobs:
     runs-on: ubuntu-latest
 
     services:
-      # 운영은 MySQL 8.0.37(bitnami, ForDay_GitOps apps/mysql.yaml)이다. 여기서는
-      # 공식 이미지의 8.0 계열을 쓴다 - DDL 동작은 같고 태그 관리가 단순하다.
+      # 운영은 MySQL 8.0.37(bitnami, ForDay_GitOps apps/mysql.yaml)이다. 공식 이미지의
+      # 같은 패치 버전으로 고정한다. 8.0 태그는 계속 움직여서, 운영과 다른 DDL 동작으로
+      # 통과한 검증이 운영에서 달라지는 일을 막는다.
       mysql:
-        image: mysql:8.0
+        image: mysql:8.0.37
         env:
           MYSQL_ROOT_PASSWORD: root
           MYSQL_DATABASE: forday
@@ -134,6 +135,17 @@ jobs:
           json: ${{ secrets.FIREBASE_JSON }}
           dir: "src/main/resources/"
 
+      # 운영 DB는 기본 collation이 테이블들과 다른 상태(utf8mb4_unicode_ci)에서 출발했고,
+      # V3가 그걸 테이블들과 맞춘다(V3 주석 참고). 그런데 서비스 컨테이너는 서버 기본값
+      # (utf8mb4_0900_ai_ci)로 DB를 만들어 처음부터 테이블들과 같다. 그대로 두면 V3가 아무
+      # 일도 하지 않고, MigrationVerificationTest의 collation 단정도 V3 없이 통과한다.
+      # 운영 초기 상태로 되돌려 두면 V3가 실제로 적용돼야만 그 단정이 통과한다.
+      # (서버 collation은 서비스 컨테이너에서 바꿀 수 없어 재현하지 못한다.)
+      - name: DB 기본 collation을 운영 초기 상태로 맞춘다
+        run: >
+          mysql -h 127.0.0.1 -P 3306 -u root -proot
+          -e "ALTER DATABASE forday CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+
       # application-migration.yml의 접속 정보 기본값이 localhost:3306/forday,
       # root/root라 추가 환경변수 주입이 필요 없다.
       - name: Run migration verification
@@ -148,3 +160,33 @@ jobs:
           name: migration-test-report
           path: build/reports/tests/migrationTest
           retention-days: 7
+
+  # 이미 병합된 마이그레이션 파일의 수정·삭제를 막는다.
+  #
+  # 위 migration job은 빈 DB에 처음부터 적용하므로 체크섬 이력이 없다. 이미 적용된 V2를 고쳐도
+  # 통과하고, 운영에서 "Migration checksum mismatch"로 기동이 거부된 뒤에야 드러난다.
+  # 그래서 PR이 base 브랜치에 있던 db/migration 파일을 고치거나 지우는지 diff로 직접 본다.
+  #
+  # 기준은 "운영에 적용됐는가"가 아니라 "base 브랜치에 있는가"다. 아직 어디에도 배포되지
+  # 않은 파일을 고쳐야 한다면 PR에 allow-migration-edit 라벨을 붙이고 커밋을 하나 더 push한다
+  # (라벨은 push 때 다시 평가된다).
+  migration-immutable:
+    if: github.event_name == 'pull_request' && !contains(github.event.pull_request.labels.*.name, 'allow-migration-edit')
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 기존 마이그레이션 파일이 수정·삭제되지 않았는지 확인
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          changed=$(git diff --name-status --no-renames --diff-filter=MD "origin/${BASE_REF}...HEAD" -- src/main/resources/db/migration)
+          if [ -n "$changed" ]; then
+            echo "::error::이미 있는 마이그레이션 파일을 수정하거나 삭제했다. 적용된 파일을 바꾸면 운영에서 체크섬 불일치로 기동이 거부된다. 다음 버전(V<n+1>)을 새로 추가한다."
+            echo "$changed"
+            exit 1
+          fi
+          echo "기존 마이그레이션 파일 변경 없음"
