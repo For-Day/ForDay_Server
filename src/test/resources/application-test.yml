@@ -95,6 +95,15 @@ discord:
     # 이 값으로 실제 HTTP 호출이 나가는 테스트는 없다.
     notification-url: https://discord.com/api/webhooks/test/test
 
+# 알림 outbox 릴레이는 테스트에서 스스로 돌지 않는다(#437). 테스트가 relay.relay()를 직접 불러 검증한다.
+# 돌게 두면 캐시된 다른 컨텍스트(RabbitTemplate 목)의 릴레이가 같은 H2 DB의 PENDING 행을 가로채 PUBLISHED로 바꾼다.
+# 1시간이면 한 번의 테스트 실행 안에는 한 번도 돌지 않는다.
+notification:
+  outbox:
+    relay:
+      fixed-delay-ms: 3600000
+      initial-delay-ms: 3600000
+
 management:
   endpoints:
     web:
